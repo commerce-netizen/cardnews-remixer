@@ -285,7 +285,7 @@ async function photoKind(client: OpenAI, image: string): Promise<Kind | null> {
         "(3) List the bounding boxes of EVERYTHING overlaid on top of the photo: titles, captions, white or translucent text boxes, " +
         "small labels in the corners like \"[광고]\" or \"이 이미지는 참고용입니다\", watermarks, handles, emoji stickers. " +
         "Boxes are fractions of the image size (0~1). Make each box generous so it fully covers the overlay.",
-      input: [{ role: "user", content: [{ type: "input_image", image_url: image, detail: "high" }] }],
+      input: [{ role: "user", content: [{ type: "input_image", image_url: image, detail: "low" }] }],
       text: { format: zodTextFormat(KindSchema, "photo_kind") },
       reasoning: { effort: "low" },
       max_output_tokens: 1000,
