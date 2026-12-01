@@ -339,20 +339,26 @@ function generalPrompt() {
 /** 제품명·상호가 보이는 장: 같은 제품(라벨 글씨 그대로)을 새 구도·새 배경으로 다시 찍은 사진 */
 function brandPrompt() {
   return [
-    "Re-shoot this product photo as a NEW photo: change the camera angle, framing, the hand pose / how the product is held or placed,",
-    "and the background or surface. Someone comparing the two must clearly see a different photo.",
+    "Re-shoot this product photo as a NEW photo of the SAME physical product.",
     "",
-    "KEEP EXACTLY (most important):",
-    "- the very same product(s): same package shape, colors, design, and ALL text printed on the product / package / label / sign —",
-    "  the brand name and product name must stay exactly the same, sharp, correctly spelled and easy to read (Korean and English).",
-    "- never mirror or flip the label, never blur it, never replace it with a generic or blank package, never invent a different brand.",
-    "- if it is food in a package or on a plate, keep the same food and colors.",
+    "KEEP EXACTLY THE SAME (most important):",
+    "- the product's physical form: the same type of container (a tube stays a tube with the same cap and the same crimped end,",
+    "  a bottle stays a bottle, a box stays a box, a bag stays a bag) — same shape, same proportions, same size relative to a hand.",
+    "  Never turn it into a different kind of package (e.g. tube → sachet/pouch, bottle → jar).",
+    "- every color, graphic and ALL text printed on the product / package / label / sign — brand name and product name exactly the same,",
+    "  sharp, correctly spelled and easy to read (Korean and English). Never mirror, blur or replace the label, never invent a brand.",
+    "- if there is food, the same food and colors.",
+    "",
+    "CHANGE (so it is clearly a different photo):",
+    "- a new background and surface (different room, table, cloth or props),",
+    "- a different hand (or no hand / product placed on a surface) and a slightly rotated product,",
+    "- a slightly different camera angle and framing. Keep the whole product fully in frame.",
     "",
     "PHOTOREALISM: an ordinary real photo, natural light and textures, not AI-looking.",
     "",
     "REMOVE everything overlaid on top of the photo afterwards: card-news titles, captions, text boxes, gradient bands, watermarks,",
     'the "[광고]" label, "이미지는 참고용" notes, stickers. Only the text physically printed on the product or sign remains.',
-    "제품·포장·간판에 인쇄된 제품명·상호 글씨는 그대로 또렷하게 유지하고, 구도·배경·손 모양만 새로. 카드뉴스로 덧씌운 글자는 전부 지울 것.",
+    "제품의 형태(튜브·뚜껑·끝 주름·비율)와 인쇄된 제품명 글씨는 원본과 똑같이. 배경·바닥·손·소품만 새로, 각도는 살짝만. 덧씌운 카드뉴스 글자는 전부 지울 것.",
   ].join("\n");
 }
 
@@ -410,7 +416,9 @@ export async function remakeSlideImage({ image, title = "", body = "", recipe = 
     if (kind?.person && !kind.food) return keepPerson(client, source.data, kind.overlays, { model: common.model, size: common.size, quality: common.quality });
     // 제품명·상호가 보이는 장: 사진은 새로 각색하되 제품·포장·간판 글씨는 그대로 또렷하게 (뒤집기 없음)
     if (kind?.brand) {
-      const file = await toFile(await reframe(source.data, false), "slide.png", { type: "image/png" });
+      // 자르지 않고 통째로 — 잘라 넣으면 뚜껑 같은 부분이 사라져 AI가 제품 모양을 새로 지어낸다 (튜브 → 파우치)
+      const whole = await sharp(source.data).rotate().png().toBuffer();
+      const file = await toFile(whole, "slide.png", { type: "image/png" });
       const edit = (fidelity: boolean) =>
         client.images.edit({ ...common, image: file, prompt: brandPrompt(), ...(fidelity ? { input_fidelity: "high" as const } : {}) });
       res = await edit(true).catch((e) => {
