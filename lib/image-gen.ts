@@ -275,7 +275,7 @@ const KindSchema = z.object({
 });
 type Kind = z.infer<typeof KindSchema>;
 
-async function photoKind(client: OpenAI, image: string): Promise<Kind | null> {
+async function photoKind(client: OpenAI, image: string, retry = 1): Promise<Kind | null> {
   const res = await client.responses
     .parse({
       model: TEXT_MODEL,
@@ -288,7 +288,8 @@ async function photoKind(client: OpenAI, image: string): Promise<Kind | null> {
       input: [{ role: "user", content: [{ type: "input_image", image_url: image, detail: "low" }] }],
       text: { format: zodTextFormat(KindSchema, "photo_kind") },
       reasoning: { effort: "low" },
-      max_output_tokens: 1000,
+      // 글자 영역 좌표까지 받으므로 넉넉하게 (1000이면 잘려서 판별 실패 → 인물 사진이 새로 그려지던 원인)
+      max_output_tokens: 6000,
       store: false,
     })
     .catch((e) => {
@@ -296,7 +297,9 @@ async function photoKind(client: OpenAI, image: string): Promise<Kind | null> {
       console.error("[image-gen] 종류 판별 실패", e);
       return null;
     });
-  return res?.output_parsed ?? null;
+  const kind = res && res.status !== "incomplete" ? res.output_parsed : null;
+  if (!kind && retry > 0) return photoKind(client, image, retry - 1);
+  return kind;
 }
 
 /** 음식이 아닌 카드뉴스 사진: 같은 주제·분위기의 새 사진 (글자 제거, 실존 인물·로고 재현 금지) */

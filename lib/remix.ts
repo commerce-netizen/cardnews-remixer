@@ -15,6 +15,9 @@ const ResultSchema = z.object({
   keywords: z
     .array(z.string())
     .describe("먼저 원본(표지·슬라이드·캡션)에서 사람들이 클릭하게 만드는 핵심 키워드·카피를 그대로 뽑는다: 인물 이름, 숫자, 상황·장소, 핵심 아이템, '레전드·역대급' 같은 강한 단어. 5~10개"),
+  names: z
+    .array(z.string())
+    .describe("원본 사진 속 글자·캡션에 **글자로 적혀 있는** 인물 이름(연예인·유명인) 그대로. 얼굴로 추정하지 말고 적힌 이름만. 없으면 빈 배열"),
   recipe: z.boolean().describe("음식·레시피 카드뉴스인지 (아니면 정치·시사·패션·뷰티·매거진·정보 등 일반 카드뉴스)"),
   commerce: z.boolean().describe("쿠팡 파트너스·광고·협찬·제휴 판매 게시물인지"),
   slides: z.array(
@@ -132,6 +135,8 @@ const SYSTEM = `당신은 인스타그램 카드뉴스 에디터입니다.
   인물 이름(연예인·유명인), 숫자, 상황·장소(시사회·공항·결혼식), 핵심 아이템(브랜드 없는 물건 이름: 뿔테안경·트렌치코트),
   강한 단어(레전드·역대급·찐·난리·화제)는 사람들이 누르는 이유입니다. 바꾸거나 빼지 마세요.
 - **표지 title에는 인물 이름(있으면)과 가장 센 훅 단어가 반드시 들어갑니다.**
+- **연예인·유명인 이름은 반드시 실명 그대로** 씁니다. 원본 글자·캡션에 적힌 이름을 옮겨 적는 것이지 얼굴로 신원을 추정하는 게 아니므로 써도 됩니다.
+  "그 배우", "이 배우", "그분", "이 언니", "한 배우" 같은 말로 이름을 숨기지 마세요. (나쁜 예: "쌩얼로 시사회 간 그 배우" → 좋은 예: "쌩얼로 시사회 간 전도연")
 - **두루뭉술한 일반론으로 뭉개는 것을 금지합니다.** 누가·어디서·무엇을·왜 화제인지가 구체적으로 보여야 합니다.
   나쁜 예: 원본 "쌩얼 시사회 레전드 전도연 뿔테안경" → 표지 "꾸밈없이도 세련된 룩" / 내지 "담백한 멋이 묻어나더라" (X — 이름·쌩얼·시사회·레전드·뿔테안경이 다 사라짐)
   좋은 예: 표지 "쌩얼로 시사회 간 전도연\n뿔테안경 하나로 레전드" / 내지 "화장기 하나 없는 얼굴에\n검정 뿔테안경만 딱 썼는데\n오히려 더 분위기 살아남" (O)
@@ -282,6 +287,22 @@ export function fitLines(text: string, max: number): string {
   return out.join("\n");
 }
 
+/** AI가 이름 대신 쓴 '그 배우' 같은 말 */
+const VAGUE_PERSON = /(그|이|저|한|요|어떤)\s?(여배우|배우|가수|연예인|스타|셀럽|분|언니|오빠|누나|형|사람)(?=[이가은는을를의도랑과와한]|\s|$)/g;
+
+/**
+ * 원본 장에 적혀 있던 이름이 각색 글에서 '그 배우'처럼 사라졌으면 그 이름으로 되돌린다.
+ * 장마다 그 장 원본에 나온 이름을 쓴다(전도연 장엔 전도연, 김우빈 장엔 김우빈). 이름이 없던 장은 게시물 주인공(첫 이름).
+ */
+export function restoreNames(text: string, original: string, names: string[]): string {
+  if (!names.length || !text) return text;
+  // 원본 장에 나온 이름(성 빼고 부른 '도연언니'도 포함), 없으면 게시물의 주인공(첫 이름)
+  const here = names.filter((n) => original.includes(n) || (n.length >= 3 && original.includes(n.slice(1))));
+  const name = here[0] ?? names[0] ?? "";
+  if (!name || names.some((n) => text.includes(n))) return text;
+  return text.replace(VAGUE_PERSON, name);
+}
+
 export async function remix(req: RemixRequest): Promise<RemixResult> {
   const slideText = req.slideText?.trim() ?? "";
   const caption = req.caption?.trim() ?? "";
@@ -340,7 +361,12 @@ export async function remix(req: RemixRequest): Promise<RemixResult> {
   }
   // CTA·고지·DM 인트로는 화면에서 템플릿 설정대로 붙인다 (lib/caption.ts, lib/dm.ts)
   return {
-    slides: out.slides.map((sl, i) =>
+    slides: out.slides
+      .map((sl) => {
+        const names = out.names.filter(Boolean);
+        return names.length ? { ...sl, title: restoreNames(sl.title, sl.original || names[0], names), body: restoreNames(sl.body, sl.original, names) } : sl;
+      })
+      .map((sl, i) =>
       i === 0
         ? { ...sl, title: out.recipe ? matchLines(sl.title, coverLines(sl.original)) : fitLines(matchLines(sl.title, coverLines(sl.original)), 13) }
         : out.recipe ? sl : { ...sl, body: fitLines(sl.body, 20) },
