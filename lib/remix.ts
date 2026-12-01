@@ -338,6 +338,46 @@ export function restoreNames(text: string, original: string, names: string[]): s
   return text.replace(VAGUE_PERSON, name);
 }
 
+type Parsed = z.infer<typeof ResultSchema>;
+
+/**
+ * 일반 카드뉴스 글은 **글만 보고** 다시 쓴다.
+ * 사진을 같이 주면 AI가 사진 속 실존 인물을 의식해 이름을 '그 배우'로 숨기고, 사진 분위기 쪽으로 글이 흐려진다.
+ * 1차(사진 포함) 결과에서 읽어 낸 원본 글(original)과 원본 캡션만 텍스트로 넘긴다. 사진 각색은 image-gen이 따로 한다.
+ */
+async function rewriteFromText(first: Parsed, caption: string): Promise<Parsed | null> {
+  const text = [
+    "아래는 인스타그램 카드뉴스의 원본 글입니다(사진 속 글자를 옮긴 것). 장 수와 순서를 그대로 유지해 각색해 주세요.",
+    "이 게시물은 일반 카드뉴스(recipe=false)입니다.",
+    ...first.slides.map((sl, i) => `<원본_${i + 1}장>\n${sl.original || "(글자 없는 사진)"}\n</원본_${i + 1}장>`),
+    caption ? `<원본_캡션>\n${caption}\n</원본_캡션>` : "<원본_캡션>없음</원본_캡션>",
+  ].join("\n\n");
+  const res = await openai()
+    .responses.parse({
+      model: TEXT_MODEL,
+      instructions: SYSTEM,
+      input: [{ role: "user", content: text }],
+      text: { format: zodTextFormat(ResultSchema, "cardnews_remix") },
+      reasoning: { effort: "medium" },
+      max_output_tokens: 12000,
+      store: false,
+    })
+    .catch((e) => {
+      if (e instanceof OpenAI.APIError) throw e;
+      console.error("[remix] 글 각색(텍스트) 실패", e);
+      return null;
+    });
+  const out = res && res.status !== "incomplete" ? res.output_parsed : null;
+  if (!out || out.slides.length !== first.slides.length) return null;
+  // 원본 글(original)·종류 판단은 1차 결과 그대로
+  return {
+    ...out,
+    recipe: false,
+    commerce: first.commerce,
+    slides: out.slides.map((sl, i) => ({ ...sl, original: first.slides[i].original })),
+  };
+}
+
 export async function remix(req: RemixRequest): Promise<RemixResult> {
   const slideText = req.slideText?.trim() ?? "";
   const caption = req.caption?.trim() ?? "";
@@ -390,10 +430,12 @@ export async function remix(req: RemixRequest): Promise<RemixResult> {
   if (refused) {
     throw new RemixError("이 내용은 AI가 각색을 거절했어요. 다른 게시물로 시도해 주세요.");
   }
-  const out = response.output_parsed;
-  if (!out || !out.slides.length) {
+  const first = response.output_parsed;
+  if (!first || !first.slides.length) {
     throw new RemixError("각색 결과를 만들지 못했어요. 다시 한 번 눌러 주세요.");
   }
+  // 레시피는 지금 흐름 그대로. 일반 카드뉴스만 글을 글로만 다시 각색 (실패하면 1차 결과 사용)
+  const out = first.recipe ? first : ((await rewriteFromText(first, caption)) ?? first);
   // 일반 카드뉴스: 이름이 '그 배우'로 숨겨졌으면 글자에서 이름을 따로 뽑아 되돌리고, 댓글 키워드는 원본 그대로
   const allOriginal = [...out.slides.map((sl) => sl.original), caption].join("\n");
   const written = [...out.slides.map((sl) => `${sl.title}\n${sl.body}`), out.caption].join("\n");
