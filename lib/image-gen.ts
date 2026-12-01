@@ -261,7 +261,8 @@ function textPrompt(topic: string) {
  */
 const KindSchema = z.object({
   food: z.boolean().describe("사진의 주인공이 음식·요리·식재료인지"),
-  person: z.boolean().describe("사람(얼굴·상반신·전신, 뒷모습 포함)이 사진의 주인공인지. 손만 나오면 false"),
+  person: z.boolean().describe("사람(얼굴·상반신·전신, 뒷모습 포함, 얼굴 일부 클로즈업 포함)이 사진의 주인공인지. 손만 나오면 false"),
+  brand: z.boolean().describe("제품 포장·라벨의 제품명/상표, 가게 간판·상호처럼 사진에 원래 찍힌(덧씌운 게 아닌) 글자가 보이는지"),
   overlays: z
     .array(
       z.object({
@@ -271,7 +272,7 @@ const KindSchema = z.object({
         h: z.number().describe("높이 0~1"),
       }),
     )
-    .describe("사진 위에 덧씌운 글자·자막·글상자·워터마크·[광고] 라벨·'참고용' 문구·로고 스티커 영역 전부. 넉넉하게"),
+    .describe("사진 위에 나중에 덧씌운 글자·자막·글상자·워터마크·[광고] 라벨·'참고용' 문구·스티커 영역 전부. 넉넉하게. 제품·포장·간판에 원래 인쇄된 글자는 넣지 않는다"),
 });
 type Kind = z.infer<typeof KindSchema>;
 
@@ -281,10 +282,12 @@ async function photoKind(client: OpenAI, image: string, retry = 1): Promise<Kind
       model: TEXT_MODEL,
       instructions:
         "Look at this Instagram card-news slide. (1) Is the main subject food, a dish or cooking ingredients? " +
-        "(2) Is a person (face / upper body / full body, even from behind) the main subject? " +
+        "(2) Is a person (face / upper body / full body, even from behind, or a close-up of part of a face) the main subject? " +
+        "(2b) Is there real printed text that belongs to the photo itself — a product's package/label/brand name, a store sign or shop name? " +
         "(3) List the bounding boxes of EVERYTHING overlaid on top of the photo: titles, captions, white or translucent text boxes, " +
         "small labels in the corners like \"[광고]\" or \"이 이미지는 참고용입니다\", watermarks, handles, emoji stickers. " +
-        "Boxes are fractions of the image size (0~1). Make each box generous so it fully covers the overlay.",
+        "Boxes are fractions of the image size (0~1). Make each box generous so it fully covers the overlay. " +
+        "Do NOT include text that is physically printed on products, packaging or signs — that is part of the photo and must stay.",
       input: [{ role: "user", content: [{ type: "input_image", image_url: image, detail: "low" }] }],
       text: { format: zodTextFormat(KindSchema, "photo_kind") },
       reasoning: { effort: "low" },
@@ -312,8 +315,9 @@ function generalPrompt() {
     "",
     "CHANGE CLEARLY: a different camera angle, framing, subject position and arrangement, and a different background.",
     "Someone comparing the two must see a different picture of the same topic.",
-    "- Fashion / beauty / products: the same kind of item and style (same color and silhouette), newly shot —",
-    "  different pose, angle and setting. Do not copy brand logos or brand names.",
+    "- Fashion / beauty / products: the same item and style (same color and silhouette), newly shot —",
+    "  different pose, angle and setting. If a product's package or label is visible, keep the same product with its",
+    "  brand name and label printed on it exactly and legibly (never mirrored, never replaced with a generic package).",
     "- People: NEVER reproduce a real person's face or likeness. Replace them with a clearly different, fictional person",
     "  shown from the FRONT with the face clearly visible (never from behind or in silhouette).",
     "- News / events: do not fabricate a realistic depiction of a specific real event; use a symbolic scene of the topic.",
@@ -382,8 +386,10 @@ export async function remakeSlideImage({ image, title = "", body = "", recipe = 
     res = await client.images.generate({ ...common, prompt: recipe ? textPrompt(topic) : generalTextPrompt(topic) });
   } else {
     const kind = await photoKind(client, image!);
-    // 사람이 주인공인 장: 인물은 손대지 않는다 — 원본 그대로 두고 덧씌운 글자 자리만 지워 메운다
-    if (kind?.person && !kind.food) return keepPerson(client, source.data, kind.overlays, { model: common.model, size: common.size, quality: common.quality });
+    // 원본 그대로 두고 덧씌운 글자 자리만 지워 메우는 장:
+    //  - 사람이 주인공 (인물은 손대지 않는다)
+    //  - 제품명·상표·간판이 보이는 장 (제품명이 또렷이 보여야 함. 새로 그리면 상표가 사라지거나 뒤집혀 깨진다)
+    if (kind && (kind.brand || (kind.person && !kind.food))) return keepPerson(client, source.data, kind.overlays, { model: common.model, size: common.size, quality: common.quality });
     if (!kind?.food) {
     // 음식 아님: 구도를 미리 바꾸고, 원본 충실도는 끈 채 같은 주제의 새 사진으로
     const file = await toFile(await reframe(source.data), "slide.png", { type: "image/png" });
@@ -428,7 +434,7 @@ export async function remakeSlideImage({ image, title = "", body = "", recipe = 
 type Box = { x: number; y: number; w: number; h: number };
 
 /**
- * 사람이 주인공인 장 — 인물(얼굴·옷·자세)은 **원본 픽셀 그대로** 둔다.
+ * 사람이 주인공이거나 제품명·상호가 보이는 장 — 인물·제품(라벨 글씨 포함)은 **원본 픽셀 그대로** 둔다.
  * 덧씌운 글자 자리만 AI로 지워 메우고, 그 부분만 원본 위에 덮는다. 새 글은 앱이 그 위에 올린다.
  */
 export async function keepPerson(
@@ -474,6 +480,7 @@ export async function keepPerson(
       mask: await toFile(mask, "mask.png", { type: "image/png" }),
       prompt: [
         "Remove ONLY the overlaid text, caption boxes, labels, watermarks and stickers inside the masked areas,",
+        "(text printed on a product package or a sign is part of the photo — if any is inside the mask, keep it as it was),",
         "and fill those areas with exactly what would naturally be behind them (continue the clothing, body, background, wall, etc.).",
         "Do not change anything else. Keep the person, face, hair, glasses, clothes, pose, lighting and colors exactly the same.",
         "No text, letters or logos in the result. 글상자·자막·워터마크만 지우고 나머지는 그대로.",
