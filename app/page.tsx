@@ -6,7 +6,7 @@ import ProgressPanel, { useProgress } from "@/components/ProgressPanel";
 import Link from "next/link";
 import { DIRTY_ATTR } from "@/components/SiteNav";
 import { prepareImages, type PreparedImage } from "@/lib/client-images";
-import { IMAGE_GEN_ENABLED, makeAiPhoto } from "@/lib/slide-image";
+import { IMAGE_GEN_ENABLED, makeAiPhoto, preparePeople } from "@/lib/slide-image";
 import type { DmContent } from "@/lib/dm";
 import { SLIDE_W, newBlock, styleOf } from "@/lib/layout";
 import { allTemplates, findTemplate, loadActiveId } from "@/lib/templates";
@@ -121,7 +121,9 @@ export default function Home() {
         textP,
         photos
           ? // 사진은 한 번에 3장씩 — 10장을 한꺼번에 보내면 OpenAI 1분당 사진 한도에 걸린다
-            pool(src.images, 3, (img, i) => (img ? makePhoto(img, i) : Promise.resolve(null)))
+            // 사람이 나오는 장은 한 사람(기준 인물)으로 통일 — 먼저 어느 장에 사람이 있는지 가린다
+            preparePeople(src.images).then(() =>
+              pool(src.images, 3, (img, i) => (img ? makePhoto(img, i) : Promise.resolve(null))))
           : Promise.resolve([] as (string | null)[]),
       ]);
       prog.set("finish", "run");
