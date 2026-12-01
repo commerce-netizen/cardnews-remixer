@@ -288,7 +288,42 @@ export function fitLines(text: string, max: number): string {
 }
 
 /** AI가 이름 대신 쓴 '그 배우' 같은 말 */
-const VAGUE_PERSON = /(그|이|저|한|요|어떤)\s?(여배우|배우|가수|연예인|스타|셀럽|분|언니|오빠|누나|형|사람)(?=[이가은는을를의도랑과와한]|\s|$)/g;
+const VAGUE_PERSON = /(그|이|저|한|요|어떤)\s?(?:(남자|여자|남|여|유명|톱|인기|국민|대세)\s?)?(여배우|배우|가수|연예인|스타|셀럽|분|언니|오빠|누나|형|사람)(?=[이가은는을를의도랑과와한,]|\s|$)/g;
+
+/**
+ * 사진과 같이 주면 AI가 실존 인물 이름을 피해서 '그 배우'로 쓴다 → 이름은 **글자만** 보고 따로 뽑는다.
+ * (적힌 글을 옮기는 것이지 얼굴로 신원을 추정하는 게 아님)
+ */
+async function namesFromText(client: OpenAI, text: string): Promise<string[]> {
+  const res = await client.responses
+    .parse({
+      model: TEXT_MODEL,
+      instructions:
+        "아래 글에 적혀 있는 사람 이름(연예인·유명인 실명)을 적힌 그대로 모두 뽑으세요. 성까지 있는 정식 이름으로. " +
+        "'도연언니'처럼 이름 일부로 부른 경우는 글에 정식 이름이 같이 있으면 정식 이름만. 사람 이름이 아니면 넣지 마세요.",
+      input: [{ role: "user", content: text.slice(0, 4000) }],
+      text: { format: zodTextFormat(z.object({ names: z.array(z.string()) }), "names") },
+      reasoning: { effort: "low" },
+      max_output_tokens: 2000,
+      store: false,
+    })
+    .catch((e) => {
+      console.error("[remix] 이름 추출 실패", e);
+      return null;
+    });
+  return (res?.output_parsed?.names ?? []).map((n) => n.trim()).filter((n) => n.length >= 2 && text.includes(n));
+}
+
+/** 원본의 댓글 키워드("나도")를 찾는다 — 따옴표로 감싼 짧은 단어 + 남겨/댓글 */
+export function ctaKeyword(text: string): string {
+  const m = text.match(/["'“”‘’]([^"'“”‘’\s]{1,6})["'“”‘’]\s*(?:라고\s*)?(?:남겨|댓글|적어)/);
+  return m?.[1] ?? "";
+}
+
+/** '아무 댓글'로 바뀐 CTA를 원본 키워드로 되돌린다 */
+export function fixCta(text: string, kw: string): string {
+  return kw ? text.replace(/아무\s?댓글/g, `'${kw}' 댓글`) : text;
+}
 
 /**
  * 원본 장에 적혀 있던 이름이 각색 글에서 '그 배우'처럼 사라졌으면 그 이름으로 되돌린다.
@@ -359,19 +394,25 @@ export async function remix(req: RemixRequest): Promise<RemixResult> {
   if (!out || !out.slides.length) {
     throw new RemixError("각색 결과를 만들지 못했어요. 다시 한 번 눌러 주세요.");
   }
+  // 일반 카드뉴스: 이름이 '그 배우'로 숨겨졌으면 글자에서 이름을 따로 뽑아 되돌리고, 댓글 키워드는 원본 그대로
+  const allOriginal = [...out.slides.map((sl) => sl.original), caption].join("\n");
+  const written = [...out.slides.map((sl) => `${sl.title}\n${sl.body}`), out.caption].join("\n");
+  let names = out.names.filter((n) => n && allOriginal.includes(n));
+  if (!out.recipe && new RegExp(VAGUE_PERSON.source).test(written)) {
+    names = [...new Set([...names, ...(await namesFromText(openai({ maxRetries: 1, timeout: 60_000 }), allOriginal))])];
+  }
+  const kw = out.recipe ? "" : ctaKeyword(allOriginal);
   // CTA·고지·DM 인트로는 화면에서 템플릿 설정대로 붙인다 (lib/caption.ts, lib/dm.ts)
   return {
     slides: out.slides
-      .map((sl) => {
-        const names = out.names.filter(Boolean);
-        return names.length ? { ...sl, title: restoreNames(sl.title, sl.original || names[0], names), body: restoreNames(sl.body, sl.original, names) } : sl;
-      })
+      .map((sl) => (names.length ? { ...sl, title: restoreNames(sl.title, sl.original || names[0], names), body: restoreNames(sl.body, sl.original, names) } : sl))
+      .map((sl) => (kw ? { ...sl, title: fixCta(sl.title, kw), body: fixCta(sl.body, kw) } : sl))
       .map((sl, i) =>
       i === 0
         ? { ...sl, title: out.recipe ? matchLines(sl.title, coverLines(sl.original)) : fitLines(matchLines(sl.title, coverLines(sl.original)), 13) }
         : out.recipe ? sl : { ...sl, body: fitLines(sl.body, 20) },
     ),
-    caption: out.caption.trim(),
+    caption: fixCta(restoreNames(out.caption.trim(), allOriginal, names), kw),
     recipe: out.recipe,
     commerce: out.commerce || out.recipe,
     dm: out.recipe ? out.dm : null,
