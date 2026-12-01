@@ -6,7 +6,8 @@ import type { RemixRequest } from "@/lib/types";
 
 export const runtime = "nodejs";
 // 이미지 여러 장을 읽고 쓰는 데 시간이 걸릴 수 있음 (Vercel 함수 최대 실행 시간)
-export const maxDuration = 120;
+// 일반 카드뉴스는 글 각색을 두 번(사진으로 원본 읽기 → 글만 보고 각색) 하므로 넉넉하게
+export const maxDuration = 300;
 
 export async function POST(req: Request) {
   let key: string;
