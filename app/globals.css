@@ -1000,3 +1000,58 @@ input[type="range"] { width: 100%; height: 32px; accent-color: var(--primary); }
 @media (max-width: 720px) {
   .type-row { grid-template-columns: 1fr; gap: 6px; }
 }
+
+/* ── 만드는 중: 단계·% 진행 화면 ── */
+.prog { max-width: 1040px; margin: 0 auto; padding: 8px 0 40px; }
+.prog-top { margin-bottom: 22px; }
+.prog-step { margin: 0 0 10px; color: var(--muted); font-size: .95rem; }
+.prog-step b { color: var(--text); margin-right: 4px; }
+.prog-segs { display: flex; gap: 6px; max-width: 560px; }
+.prog-seg { flex: 1; height: 5px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.prog-seg i { display: block; height: 100%; background: var(--text); border-radius: inherit; transition: width .4s ease; }
+.prog-seg.is-run i { background: var(--primary); }
+.prog-grid { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 24px; align-items: start; }
+.prog-grid > * { min-width: 0; }
+.prog-main { display: flex; flex-direction: column; gap: 18px; }
+.prog-head { display: flex; gap: 14px; align-items: center; }
+.prog-head h2 { margin: 0; font-size: 1.35rem; }
+.prog-head p { margin: 4px 0 0; color: var(--muted); font-size: .95rem; }
+.prog-ring { flex: none; width: 34px; height: 34px; border-radius: 50%; border: 3px solid var(--line); border-top-color: var(--primary); animation: spin .9s linear infinite; }
+.prog-pct { display: flex; align-items: baseline; justify-content: space-between; }
+.prog-pct strong { font-size: 3.2rem; line-height: 1; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.prog-pct small { font-size: 1.4rem; margin-left: 2px; color: var(--muted); }
+.prog-pct span { color: var(--muted); font-size: .95rem; font-variant-numeric: tabular-nums; }
+.prog-bar { height: 10px; border-radius: 99px; background: var(--primary-soft); overflow: hidden; }
+.prog-bar i { display: block; height: 100%; border-radius: inherit; background: var(--primary); transition: width .4s ease;
+  background-image: linear-gradient(90deg, transparent 0, rgba(255,255,255,.35) 50%, transparent 100%); background-size: 200px 100%; animation: prog-shine 1.6s linear infinite; }
+@keyframes prog-shine { from { background-position: -200px 0; } to { background-position: 400px 0; } }
+.prog-tasks { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
+.prog-tasks li { display: flex; gap: 14px; align-items: center; padding: 16px 18px; }
+.prog-tasks li + li { border-top: 1px solid var(--line); }
+.prog-tasks b { display: block; font-size: 1.02rem; }
+.prog-tasks small { color: var(--muted); font-size: .88rem; }
+.prog-tasks li.is-wait b { color: var(--muted); font-weight: 600; }
+.prog-dot { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--line-strong); }
+.prog-tasks li.is-run .prog-dot { border-color: var(--line); border-top-color: var(--primary); animation: spin .9s linear infinite; }
+.prog-side { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); padding: 18px 14px; }
+.prog-side h3 { margin: 0 6px 12px; font-size: 1rem; }
+.prog-side ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.prog-side li { display: flex; gap: 12px; align-items: center; padding: 10px 8px; border-radius: var(--radius-sm); }
+.prog-side li b { display: block; font-size: .98rem; }
+.prog-side li small { color: var(--muted); font-size: .82rem; font-variant-numeric: tabular-nums; }
+.prog-side li.is-wait b { color: var(--muted); font-weight: 500; }
+.prog-side li.is-run { background: var(--bg-soft); }
+.prog-badge { flex: none; width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: .78rem; font-weight: 700;
+  border: 1.5px solid var(--line-strong); color: var(--muted); }
+.prog-side li.is-done .prog-badge { background: var(--ok); border-color: var(--ok); color: #fff; }
+.prog-side li.is-run .prog-badge { background: var(--text); border-color: var(--text); color: var(--bg); }
+@media (max-width: 760px) {
+  .prog-grid { grid-template-columns: 1fr; }
+  .prog-side { order: -1; padding: 12px; }
+  .prog-side ol { flex-direction: row; overflow-x: auto; }
+  .prog-side li { flex: 1 1 0; flex-direction: column; text-align: center; min-width: 0; gap: 6px; padding: 8px 4px; }
+  .prog-side li b { font-size: .84rem; word-break: keep-all; }
+  .prog-side li small { display: none; }
+  .prog-side h3 { display: none; }
+  .prog-pct strong { font-size: 2.6rem; }
+}

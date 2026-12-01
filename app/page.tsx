@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Editor from "@/components/Editor";
+import ProgressPanel, { useProgress } from "@/components/ProgressPanel";
 import Link from "next/link";
 import { DIRTY_ATTR } from "@/components/SiteNav";
 import { prepareImages, type PreparedImage } from "@/lib/client-images";
@@ -34,7 +35,9 @@ const postJson = <T,>(url: string, body: unknown) => postAi<T>(url, body, "문�
 export default function Home() {
   const [step, setStep] = useState<Step>("home");
   const [url, setUrl] = useState("");
-  const [loadingMsg, setLoadingMsg] = useState("");
+  const prog = useProgress();
+  // 주소로 시작했으면 1단계(게시물 가져오기)를 이어서 보여 준다
+  const viaUrl = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
 
@@ -61,14 +64,16 @@ export default function Home() {
   const runRemix = async (src: Source, back: Step, keepImages?: (string | null)[]) => {
     const withImages = !keepImages;
     setError(null);
-    setStep("loading");
     const photos = withImages && IMAGE_GEN_ENABLED ? src.images.filter(Boolean).length : 0;
-    // 안내 문구에는 안에서 뭘 하는지(사진 몇 장을 만드는지 등) 드러내지 않는다
-    setLoadingMsg(
-      photos
-        ? "콘텐츠를 만들고 있어요…\n1~2분 정도 걸려요. 화면을 닫지 마세요."
-        : "글을 쓰고 있어요…\n30초~1분 정도 걸려요. 화면을 닫지 마세요.",
-    );
+    const tpl = findTemplate(allTemplates(), loadActiveId());
+    // 진행 화면: 게시물 가져오기(주소로 시작했을 때만) → 글·사진 동시에 → 디자인 → 마무리
+    const plan = { write: "run", photo: photos ? "run" : "skip", design: tpl.combo ? "wait" : "skip", finish: "wait" } as const;
+    if (viaUrl.current) {
+      viaUrl.current = false;
+      prog.set("fetch", "done");
+      for (const [k, v] of Object.entries(plan)) prog.set(k as keyof typeof plan, v);
+    } else prog.begin({ fetch: "skip", ...plan });
+    setStep("loading");
 
     let done = 0;
     const failed: number[] = [];
@@ -82,15 +87,14 @@ export default function Home() {
         })
         .then((v) => {
           done += 1;
-          // 진행감만 주고 숫자·내부 단계는 보여 주지 않는다
-          if (done >= photos) setLoadingMsg("마무리하고 있어요…\n거의 다 됐어요.");
-          else if (done >= photos / 2) setLoadingMsg("거의 다 만들었어요…\n조금만 기다려 주세요.");
+          // 장 수는 보여 주지 않고 %로만 반영
+          if (done >= photos) prog.set("photo", "done");
+          else prog.tick("photo", done / photos);
           return v;
         });
 
     try {
       // 글 각색 → (매거진 템플릿이면) 장마다 양식 칸 채우기. 사진 만들기와 동시에 진행된다
-      const tpl = findTemplate(allTemplates(), loadActiveId());
       const textP = postJson<RemixResult>("/api/remix", src.request).then(async (r) => {
         const n = Math.max(r.slides.length, src.images.length);
         const base: Slide[] = Array.from({ length: n }, (_, i) => {
@@ -106,7 +110,11 @@ export default function Home() {
             blocks: recipeBlocks(i, i === 0 ? title || body : title, i === 0 ? body : body || title),
           };
         });
-        const built = tpl.combo ? await comboSlides(base, tpl.combo, tpl.watermark.text, (i) => !!src.images[i]) : base;
+        prog.set("write", "done");
+        if (!tpl.combo) return { r, built: base };
+        prog.set("design", "run");
+        const built = await comboSlides(base, tpl.combo, tpl.watermark.text, (i) => !!src.images[i]);
+        prog.set("design", "done");
         return { r, built };
       });
       const [{ r, built }, aiImages] = await Promise.all([
@@ -116,6 +124,7 @@ export default function Home() {
             pool(src.images, 3, (img, i) => (img ? makePhoto(img, i) : Promise.resolve(null)))
           : Promise.resolve([] as (string | null)[]),
       ]);
+      prog.set("finish", "run");
 
       setSlides(
         built.map((sl, i) => sl.fixedLast ? sl : ({
@@ -206,13 +215,15 @@ export default function Home() {
     }
     setError(null);
     setInfo(null);
+    viaUrl.current = true;
+    prog.begin({ fetch: "run" });
     setStep("loading");
-    setLoadingMsg("인스타그램에서 게시물을 가져오는 중이에요…");
     let extracted: ExtractResult;
     try {
       extracted = await postJson<ExtractResult>("/api/extract", { url: target });
     } catch (e) {
       // 자동 추출 실패 → 수동 업로드 화면으로 안내
+      viaUrl.current = false;
       setInfo(`${(e as Error).message}\n괜찮아요! 아래에서 사진을 직접 올리고 글을 붙여 넣으면 똑같이 만들 수 있어요.`);
       setStep("manual");
       return;
@@ -294,10 +305,7 @@ export default function Home() {
   return (
     <main className="page">
       {step === "loading" && (
-        <div className="loading" aria-live="polite">
-          <div className="spinner" />
-          <p style={{ fontSize: "1.3rem", fontWeight: 700, whiteSpace: "pre-line" }}>{loadingMsg}</p>
-        </div>
+        <ProgressPanel {...prog} />
       )}
 
       {step === "home" && (
