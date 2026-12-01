@@ -136,9 +136,16 @@ const SYSTEM = `당신은 인스타그램 카드뉴스 에디터입니다.
   나쁜 예: 원본 "쌩얼 시사회 레전드 전도연 뿔테안경" → 표지 "꾸밈없이도 세련된 룩" / 내지 "담백한 멋이 묻어나더라" (X — 이름·쌩얼·시사회·레전드·뿔테안경이 다 사라짐)
   좋은 예: 표지 "쌩얼로 시사회 간 전도연\n뿔테안경 하나로 레전드" / 내지 "화장기 하나 없는 얼굴에\n검정 뿔테안경만 딱 썼는데\n오히려 더 분위기 살아남" (O)
 - 각색은 '같은 키워드로 문장을 새로 짜는 것'입니다. 키워드를 버리고 다른 말을 지어내는 게 아닙니다.
+■ 원본 장과 1:1로 맞추기
+- **장마다 원본 그 장의 줄 수와 비슷하게**(원본 2줄이면 2줄, 3줄이면 3줄) 씁니다. 원본 장의 내용·순서를 그대로 따라갑니다.
+- **말투·감탄 표현을 원본과 똑같은 결로**: 원본이 반말 구어체에 ";;;", "ㄷㄷ", "ㅠㅠ", "..?", "!!" 를 쓰면 그대로 그런 느낌으로 씁니다. 뉴스체·설명문체로 바꾸지 않습니다.
+- 원본에 없는 레시피식 표현("비결 공개", "비법 공개", "레시피")을 붙이지 않습니다.
+- **마지막 장·캡션의 댓글 유도 키워드는 원본과 똑같은 단어**를 씁니다 (원본이 "나도"면 "나도". "아무 댓글"로 바꾸지 않습니다).
+- **띄어쓰기는 정상적인 한국어 맞춤법대로.** 글자를 붙여 쓰지 않습니다. (나쁜 예: "동글한프레임이라얼굴형안가리고")
+- 어색한 어미를 만들지 않습니다. (나쁜 예: "이유였음임", "어색없어" → "이유였음", "안 어색해")
 ■ 슬라이드 글 (앱이 1번 장엔 title, 2번 장부터는 body 를 사진 위 글 상자 하나에 얹습니다)
-- 1번 장 title: 표지 제목. **원본 표지와 같은 줄 수**(2줄이면 2줄, 3줄이면 3줄), 한 줄 6~16자. 원본 표지의 정보·키워드는 빠짐없이, 문장만 다르게.
-- 2번 장부터 body: 그 장의 핵심 내용을 2~4줄, 한 줄 10~20자. 원본 장의 정보·키워드를 빠짐없이 담고, 구체적인 장면·디테일로 씁니다.
+- 1번 장 title: 표지 제목. **원본 표지와 같은 줄 수**(2줄이면 2줄, 3줄이면 3줄), **한 줄 최대 13자**(넘으면 사진 위에서 줄이 이상하게 꺾임). 원본 표지의 정보·키워드는 빠짐없이, 문장만 다르게.
+- 2번 장부터 body: 그 장의 핵심 내용을 2~4줄, **한 줄 최대 20자**. 원본 장의 정보·키워드를 빠짐없이 담고, 구체적인 장면·디테일로 씁니다.
 - 느낌만 말하는 미지근한 문장("멋이 묻어나더라", "분위기 있네", "세련됐다")만으로 한 장을 채우지 않습니다. 반드시 구체적인 사실(무엇을 입고·썼고·했는지)을 넣습니다.
 - 말투(반말·존댓말·뉴스체·매거진체)와 분위기는 원본과 같게 맞춥니다. 슬라이드 글에는 이모지를 쓰지 않습니다.
 - 이름·숫자·날짜·장소·인용문·사건 같은 **사실은 원본 그대로**. 원본에 없는 사실·수치·후기를 지어내지 않습니다.
@@ -259,6 +266,22 @@ export function matchLines(title: string, n: number): string {
   return out.join("\n");
 }
 
+/**
+ * 한 줄이 너무 길면 사진 위 글상자에서 단어 중간에 꺾여 보기 흉하다 → 단어 단위로 다시 나눈다.
+ * 모든 줄이 max 이하면 그대로 둔다.
+ */
+export function fitLines(text: string, max: number): string {
+  const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (lines.every((l) => l.length <= max)) return lines.join("\n");
+  const out: string[] = [];
+  for (const w of lines.join(" ").split(/\s+/).filter(Boolean)) {
+    const last = out[out.length - 1];
+    if (last !== undefined && (last + " " + w).length <= max) out[out.length - 1] = last + " " + w;
+    else out.push(w);
+  }
+  return out.join("\n");
+}
+
 export async function remix(req: RemixRequest): Promise<RemixResult> {
   const slideText = req.slideText?.trim() ?? "";
   const caption = req.caption?.trim() ?? "";
@@ -317,7 +340,11 @@ export async function remix(req: RemixRequest): Promise<RemixResult> {
   }
   // CTA·고지·DM 인트로는 화면에서 템플릿 설정대로 붙인다 (lib/caption.ts, lib/dm.ts)
   return {
-    slides: out.slides.map((sl, i) => (i === 0 ? { ...sl, title: matchLines(sl.title, coverLines(sl.original)) } : sl)),
+    slides: out.slides.map((sl, i) =>
+      i === 0
+        ? { ...sl, title: out.recipe ? matchLines(sl.title, coverLines(sl.original)) : fitLines(matchLines(sl.title, coverLines(sl.original)), 13) }
+        : out.recipe ? sl : { ...sl, body: fitLines(sl.body, 20) },
+    ),
     caption: out.caption.trim(),
     recipe: out.recipe,
     commerce: out.commerce || out.recipe,

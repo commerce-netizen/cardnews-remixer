@@ -4,7 +4,6 @@ import sharp from "sharp";
 import { z } from "zod";
 import { UserFacingError } from "./errors";
 import { IMAGE_MODEL, isMockMode, openai, TEXT_MODEL } from "./openai";
-import { personPrompt } from "./persona";
 
 /** 'AI 새 사진' 기능 스위치. 기본 켜짐, NEXT_PUBLIC_ENABLE_IMAGE_GEN=0 이면 끔 */
 export const isImageGenEnabled = () => process.env.NEXT_PUBLIC_ENABLE_IMAGE_GEN !== "0";
@@ -262,13 +261,30 @@ function textPrompt(topic: string) {
  */
 const KindSchema = z.object({
   food: z.boolean().describe("사진의 주인공이 음식·요리·식재료인지"),
+  person: z.boolean().describe("사람(얼굴·상반신·전신, 뒷모습 포함)이 사진의 주인공인지. 손만 나오면 false"),
+  overlays: z
+    .array(
+      z.object({
+        x: z.number().describe("왼쪽 끝, 사진 너비 대비 0~1"),
+        y: z.number().describe("위쪽 끝, 사진 높이 대비 0~1"),
+        w: z.number().describe("너비 0~1"),
+        h: z.number().describe("높이 0~1"),
+      }),
+    )
+    .describe("사진 위에 덧씌운 글자·자막·글상자·워터마크·[광고] 라벨·'참고용' 문구·로고 스티커 영역 전부. 넉넉하게"),
 });
+type Kind = z.infer<typeof KindSchema>;
 
-async function isFoodPhoto(client: OpenAI, image: string): Promise<boolean> {
+async function photoKind(client: OpenAI, image: string): Promise<Kind | null> {
   const res = await client.responses
     .parse({
       model: TEXT_MODEL,
-      instructions: "Look at this Instagram card-news slide. Ignore overlaid text. Is the main subject of the photo food, a dish, or cooking ingredients?",
+      instructions:
+        "Look at this Instagram card-news slide. (1) Is the main subject food, a dish or cooking ingredients? " +
+        "(2) Is a person (face / upper body / full body, even from behind) the main subject? " +
+        "(3) List the bounding boxes of EVERYTHING overlaid on top of the photo: titles, captions, white or translucent text boxes, " +
+        "small labels in the corners like \"[광고]\" or \"이 이미지는 참고용입니다\", watermarks, handles, emoji stickers. " +
+        "Boxes are fractions of the image size (0~1). Make each box generous so it fully covers the overlay.",
       input: [{ role: "user", content: [{ type: "input_image", image_url: image, detail: "low" }] }],
       text: { format: zodTextFormat(KindSchema, "photo_kind") },
       reasoning: { effort: "low" },
@@ -280,8 +296,7 @@ async function isFoodPhoto(client: OpenAI, image: string): Promise<boolean> {
       console.error("[image-gen] 종류 판별 실패", e);
       return null;
     });
-  // 판별 실패 시 '일반'으로 — 원본을 덜 베끼는 쪽이 안전하다
-  return !!res?.output_parsed?.food;
+  return res?.output_parsed ?? null;
 }
 
 /** 음식이 아닌 카드뉴스 사진: 같은 주제·분위기의 새 사진 (글자 제거, 실존 인물·로고 재현 금지) */
@@ -330,8 +345,6 @@ export type ImageGenRequest = {
   body?: string;
   /** 글만 있는 장에서 쓸 사진 종류 (사진이 있으면 서버가 직접 판별) */
   recipe?: boolean;
-  /** 사람이 나오는 장: 게시물 전체에서 같이 쓰는 '기준 인물' 사진 (얼굴 통일) */
-  persona?: string | null;
 };
 
 function parseDataUrl(d: string): { type: string; data: Buffer } {
@@ -344,7 +357,7 @@ function parseDataUrl(d: string): { type: string; data: Buffer } {
  * 슬라이드 사진을 '원본처럼 사실적이지만 구도·배경·배치만 바뀐, 글자 없는' 새 사진으로 바꾼다.
  * 원본 사진이 없으면 슬라이드 글로 만든다. 결과는 JPEG data URL.
  */
-export async function remakeSlideImage({ image, title = "", body = "", recipe = true, persona }: ImageGenRequest): Promise<string> {
+export async function remakeSlideImage({ image, title = "", body = "", recipe = true }: ImageGenRequest): Promise<string> {
   const topic = `${title}\n${body}`.trim();
   if (!image && !topic) throw new UserFacingError("먼저 사진을 넣거나 글을 적어 주세요.");
   const source = image ? parseDataUrl(image) : null;
@@ -362,29 +375,17 @@ export async function remakeSlideImage({ image, title = "", body = "", recipe = 
   const client = openai({ maxRetries: 0, timeout: 150_000 });
 
   let res;
-  if (source && persona) {
-    // 사람이 나오는 장: 기준 인물(얼굴 고정)을 1번, 원본 장면을 2번으로 — 1번 사진 충실도가 가장 높다
-    const p = parseDataUrl(persona);
-    const files = [
-      await toFile(p.data, "persona.jpg", { type: p.type }),
-      await toFile(await reframe(source.data), "scene.png", { type: "image/png" }),
-    ];
-    const edit = (fidelity: boolean) =>
-      client.images.edit({ ...common, image: files, prompt: personPrompt(), ...(fidelity ? { input_fidelity: "high" as const } : {}) });
-    res = await edit(true).catch((e) => {
-      if (e instanceof OpenAI.APIError && e.status === 400 && /fidelity/i.test(e.message)) return edit(false);
-      throw e;
-    });
-    const b64 = res.data?.[0]?.b64_json;
-    if (!b64) throw new UserFacingError("새 사진을 만들지 못했어요. 다시 한 번 눌러 주세요.");
-    return `data:image/jpeg;base64,${b64}`;
-  } else if (!source) {
+  if (!source) {
     res = await client.images.generate({ ...common, prompt: recipe ? textPrompt(topic) : generalTextPrompt(topic) });
-  } else if (!(await isFoodPhoto(client, image!))) {
+  } else {
+    const kind = await photoKind(client, image!);
+    // 사람이 주인공인 장: 인물은 손대지 않는다 — 원본 그대로 두고 덧씌운 글자 자리만 지워 메운다
+    if (kind?.person && !kind.food) return keepPerson(client, source.data, kind.overlays, { model: common.model, size: common.size, quality: common.quality });
+    if (!kind?.food) {
     // 음식 아님: 구도를 미리 바꾸고, 원본 충실도는 끈 채 같은 주제의 새 사진으로
     const file = await toFile(await reframe(source.data), "slide.png", { type: "image/png" });
     res = await client.images.edit({ ...common, image: file, prompt: generalPrompt() });
-  } else {
+    } else {
     const analysis = MODE === "describe" ? await analyze(client, image!) : null;
     if (analysis) {
       res = await client.images.generate({
@@ -407,6 +408,7 @@ export async function remakeSlideImage({ image, title = "", body = "", recipe = 
         throw e;
       });
     }
+    }
   }
 
   const b64 = res.data?.[0]?.b64_json;
@@ -418,6 +420,73 @@ export async function remakeSlideImage({ image, title = "", body = "", recipe = 
     return null;
   });
   return `data:image/jpeg;base64,${(matched ?? Buffer.from(b64, "base64")).toString("base64")}`;
+}
+
+type Box = { x: number; y: number; w: number; h: number };
+
+/**
+ * 사람이 주인공인 장 — 인물(얼굴·옷·자세)은 **원본 픽셀 그대로** 둔다.
+ * 덧씌운 글자 자리만 AI로 지워 메우고, 그 부분만 원본 위에 덮는다. 새 글은 앱이 그 위에 올린다.
+ */
+export async function keepPerson(
+  client: OpenAI,
+  input: Buffer,
+  boxes: Box[],
+  common: { model: string; size: string; quality: Quality },
+): Promise<string> {
+  const img = sharp(input).rotate();
+  const { width: W = 1080, height: H = 1350 } = await img.metadata();
+  const orig = await img.png().toBuffer();
+  const pad = 0.025;
+  const rects = boxes
+    .map((b) => {
+      const x = Math.max(0, b.x - pad), y = Math.max(0, b.y - pad);
+      const x2 = Math.min(1, b.x + b.w + pad), y2 = Math.min(1, b.y + b.h + pad);
+      return { x: Math.round(x * W), y: Math.round(y * H), w: Math.round((x2 - x) * W), h: Math.round((y2 - y) * H) };
+    })
+    .filter((r) => r.w > 4 && r.h > 4);
+
+  let base = orig;
+  if (rects.length) {
+    const svg = (fill: string, bg: string) =>
+      Buffer.from(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}"><rect width="100%" height="100%" fill="${bg}"/>` +
+          rects.map((r) => `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="6" fill="${fill}"/>`).join("") +
+          "</svg>",
+      );
+    // OpenAI 마스크: 투명한 곳만 고친다
+    const mask = await sharp(svg("black", "white"))
+      .png()
+      .toBuffer()
+      .then((m) => sharp(m).ensureAlpha().raw().toBuffer({ resolveWithObject: true }))
+      .then(({ data, info }) => {
+        for (let i = 0; i < data.length; i += 4) data[i + 3] = data[i] < 128 ? 0 : 255;
+        return sharp(data, { raw: { width: info.width, height: info.height, channels: 4 } }).png().toBuffer();
+      });
+    const res = await client.images.edit({
+      ...common,
+      n: 1,
+      output_format: "png",
+      image: await toFile(orig, "slide.png", { type: "image/png" }),
+      mask: await toFile(mask, "mask.png", { type: "image/png" }),
+      prompt: [
+        "Remove ONLY the overlaid text, caption boxes, labels, watermarks and stickers inside the masked areas,",
+        "and fill those areas with exactly what would naturally be behind them (continue the clothing, body, background, wall, etc.).",
+        "Do not change anything else. Keep the person, face, hair, glasses, clothes, pose, lighting and colors exactly the same.",
+        "No text, letters or logos in the result. 글상자·자막·워터마크만 지우고 나머지는 그대로.",
+      ].join("\n"),
+    });
+    const b64 = res.data?.[0]?.b64_json;
+    if (!b64) throw new UserFacingError("새 사진을 만들지 못했어요. 다시 한 번 눌러 주세요.");
+    // AI 결과는 글자 자리에만 쓴다(가장자리는 부드럽게) — 인물 픽셀은 원본 그대로
+    const patch = await sharp(Buffer.from(b64, "base64")).resize(W, H, { fit: "fill" }).removeAlpha().toBuffer();
+    const alpha = await sharp(svg("white", "black")).blur(6).greyscale().toColourspace("b-w").raw().toBuffer();
+    const patched = await sharp(patch).joinChannel(alpha, { raw: { width: W, height: H, channels: 1 } }).png().toBuffer();
+    base = await sharp(orig).composite([{ input: patched }]).png().toBuffer();
+  }
+  // 사용자 결정: 인물 사진은 글자만 지우고 그대로 쓴다 (확대·뒤집기 없음)
+  const out = await sharp(base).jpeg({ quality: 92 }).toBuffer();
+  return `data:image/jpeg;base64,${out.toString("base64")}`;
 }
 
 /**
