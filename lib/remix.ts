@@ -345,14 +345,15 @@ type Parsed = z.infer<typeof ResultSchema>;
  * 사진을 같이 주면 AI가 사진 속 실존 인물을 의식해 이름을 '그 배우'로 숨기고, 사진 분위기 쪽으로 글이 흐려진다.
  * 1차(사진 포함) 결과에서 읽어 낸 원본 글(original)과 원본 캡션만 텍스트로 넘긴다. 사진 각색은 image-gen이 따로 한다.
  */
-async function rewriteFromText(first: Parsed, caption: string): Promise<Parsed | null> {
+async function rewriteFromText(first: Parsed, caption: string, timeLeft: number): Promise<Parsed | null> {
+  if (timeLeft < 45_000) return null; // 시간이 모자라면 1차 결과로 (서버 시간 제한에 걸려 통째로 실패하는 것보다 낫다)
   const text = [
     "아래는 인스타그램 카드뉴스의 원본 글입니다(사진 속 글자를 옮긴 것). 장 수와 순서를 그대로 유지해 각색해 주세요.",
     "이 게시물은 일반 카드뉴스(recipe=false)입니다.",
     ...first.slides.map((sl, i) => `<원본_${i + 1}장>\n${sl.original || "(글자 없는 사진)"}\n</원본_${i + 1}장>`),
     caption ? `<원본_캡션>\n${caption}\n</원본_캡션>` : "<원본_캡션>없음</원본_캡션>",
   ].join("\n\n");
-  const res = await openai()
+  const res = await openai({ maxRetries: 0, timeout: Math.min(150_000, timeLeft - 15_000) })
     .responses.parse({
       model: TEXT_MODEL,
       instructions: SYSTEM,
@@ -363,7 +364,8 @@ async function rewriteFromText(first: Parsed, caption: string): Promise<Parsed |
       store: false,
     })
     .catch((e) => {
-      if (e instanceof OpenAI.APIError) throw e;
+      // 두 번째 각색이 실패해도(시간 초과 포함) 1차 결과로 마무리한다. 키·잔액 문제만 그대로 알림
+      if (e instanceof OpenAI.APIError && (e.status === 401 || e.status === 402)) throw e;
       console.error("[remix] 글 각색(텍스트) 실패", e);
       return null;
     });
@@ -385,6 +387,7 @@ export async function remix(req: RemixRequest): Promise<RemixResult> {
     throw new RemixError("각색할 슬라이드 이미지나 원문 글이 필요해요.");
   }
   if (isMockMode()) return mockRemix(req);
+  const startedAt = Date.now();
   const images = await toDataUrls(req);
 
   const content: ResponseInputContent[] = [];
@@ -435,13 +438,14 @@ export async function remix(req: RemixRequest): Promise<RemixResult> {
     throw new RemixError("각색 결과를 만들지 못했어요. 다시 한 번 눌러 주세요.");
   }
   // 레시피는 지금 흐름 그대로. 일반 카드뉴스만 글을 글로만 다시 각색 (실패하면 1차 결과 사용)
-  const out = first.recipe ? first : ((await rewriteFromText(first, caption)) ?? first);
+  const out = first.recipe ? first : ((await rewriteFromText(first, caption, 270_000 - (Date.now() - startedAt))) ?? first);
   // 일반 카드뉴스: 이름이 '그 배우'로 숨겨졌으면 글자에서 이름을 따로 뽑아 되돌리고, 댓글 키워드는 원본 그대로
   const allOriginal = [...out.slides.map((sl) => sl.original), caption].join("\n");
   const written = [...out.slides.map((sl) => `${sl.title}\n${sl.body}`), out.caption].join("\n");
   let names = out.names.filter((n) => n && allOriginal.includes(n));
   if (!out.recipe && new RegExp(VAGUE_PERSON.source).test(written)) {
-    names = [...new Set([...names, ...(await namesFromText(openai({ maxRetries: 1, timeout: 60_000 }), allOriginal))])];
+    const left = 285_000 - (Date.now() - startedAt);
+    if (left > 20_000) names = [...new Set([...names, ...(await namesFromText(openai({ maxRetries: 0, timeout: Math.min(40_000, left - 5_000) }), allOriginal))])];
   }
   const kw = out.recipe ? "" : ctaKeyword(allOriginal);
   // CTA·고지·DM 인트로는 화면에서 템플릿 설정대로 붙인다 (lib/caption.ts, lib/dm.ts)

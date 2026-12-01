@@ -24,6 +24,10 @@ export async function postAi<T>(url: string, body: unknown, fallbackError: strin
       await sleep(waits[attempt]);
       continue;
     }
+    // 서버 시간 제한(504)·요청이 너무 큼(413)은 이유를 알려 준다 — '문제가 생겼어요'만으론 알 수 없음
+    if (!data.error && (res.status === 504 || res.status === 502))
+      throw new Error("AI가 너무 오래 걸려서 중간에 끊겼어요. 다시 한 번 눌러 주세요.");
+    if (!data.error && res.status === 413) throw new Error("사진이 너무 커서 보내지 못했어요. 사진 수를 줄여 다시 시도해 주세요.");
     throw new Error(data.error || fallbackError);
   }
 }
