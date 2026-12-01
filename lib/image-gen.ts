@@ -336,6 +336,26 @@ function generalPrompt() {
   ].join("\n");
 }
 
+/** 제품명·상호가 보이는 장: 같은 제품(라벨 글씨 그대로)을 새 구도·새 배경으로 다시 찍은 사진 */
+function brandPrompt() {
+  return [
+    "Re-shoot this product photo as a NEW photo: change the camera angle, framing, the hand pose / how the product is held or placed,",
+    "and the background or surface. Someone comparing the two must clearly see a different photo.",
+    "",
+    "KEEP EXACTLY (most important):",
+    "- the very same product(s): same package shape, colors, design, and ALL text printed on the product / package / label / sign —",
+    "  the brand name and product name must stay exactly the same, sharp, correctly spelled and easy to read (Korean and English).",
+    "- never mirror or flip the label, never blur it, never replace it with a generic or blank package, never invent a different brand.",
+    "- if it is food in a package or on a plate, keep the same food and colors.",
+    "",
+    "PHOTOREALISM: an ordinary real photo, natural light and textures, not AI-looking.",
+    "",
+    "REMOVE everything overlaid on top of the photo afterwards: card-news titles, captions, text boxes, gradient bands, watermarks,",
+    'the "[광고]" label, "이미지는 참고용" notes, stickers. Only the text physically printed on the product or sign remains.',
+    "제품·포장·간판에 인쇄된 제품명·상호 글씨는 그대로 또렷하게 유지하고, 구도·배경·손 모양만 새로. 카드뉴스로 덧씌운 글자는 전부 지울 것.",
+  ].join("\n");
+}
+
 /** 원본 사진 없이 글만 있는 장(음식 아님): 글 주제로 새 사진 */
 function generalTextPrompt(topic: string) {
   return [
@@ -386,11 +406,18 @@ export async function remakeSlideImage({ image, title = "", body = "", recipe = 
     res = await client.images.generate({ ...common, prompt: recipe ? textPrompt(topic) : generalTextPrompt(topic) });
   } else {
     const kind = await photoKind(client, image!);
-    // 원본 그대로 두고 덧씌운 글자 자리만 지워 메우는 장:
-    //  - 사람이 주인공 (인물은 손대지 않는다)
-    //  - 제품명·상표·간판이 보이는 장 (제품명이 또렷이 보여야 함. 새로 그리면 상표가 사라지거나 뒤집혀 깨진다)
-    if (kind && (kind.brand || (kind.person && !kind.food))) return keepPerson(client, source.data, kind.overlays, { model: common.model, size: common.size, quality: common.quality });
-    if (!kind?.food) {
+    // 사람이 주인공인 장: 인물은 손대지 않는다 — 원본 그대로 두고 덧씌운 글자 자리만 지워 메운다
+    if (kind?.person && !kind.food) return keepPerson(client, source.data, kind.overlays, { model: common.model, size: common.size, quality: common.quality });
+    // 제품명·상호가 보이는 장: 사진은 새로 각색하되 제품·포장·간판 글씨는 그대로 또렷하게 (뒤집기 없음)
+    if (kind?.brand) {
+      const file = await toFile(await reframe(source.data, false), "slide.png", { type: "image/png" });
+      const edit = (fidelity: boolean) =>
+        client.images.edit({ ...common, image: file, prompt: brandPrompt(), ...(fidelity ? { input_fidelity: "high" as const } : {}) });
+      res = await edit(true).catch((e) => {
+        if (e instanceof OpenAI.APIError && e.status === 400 && /fidelity/i.test(e.message)) return edit(false);
+        throw e;
+      });
+    } else if (!kind?.food) {
     // 음식 아님: 구도를 미리 바꾸고, 원본 충실도는 끈 채 같은 주제의 새 사진으로
     const file = await toFile(await reframe(source.data), "slide.png", { type: "image/png" });
     res = await client.images.edit({ ...common, image: file, prompt: generalPrompt() });
@@ -503,7 +530,7 @@ export async function keepPerson(
  * 편집 모델에 넣기 전에 구도를 미리 바꿔 둔다 — 좌우 뒤집기 + 다른 곳을 중심으로 살짝 확대.
  * 픽셀을 옮기기만 하므로 색감·음식은 그대로다.
  */
-export async function reframe(input: Buffer): Promise<Buffer> {
+export async function reframe(input: Buffer, allowFlip = true): Promise<Buffer> {
   const img = sharp(input).rotate();
   const { width = 1080, height = 1350 } = await img.metadata();
   const zoom = 0.82 + Math.random() * 0.1; // 82~92% 영역만 남김
@@ -512,7 +539,7 @@ export async function reframe(input: Buffer): Promise<Buffer> {
   const left = Math.round((width - w) * Math.random());
   const top = Math.round((height - h) * (0.2 + Math.random() * 0.4)); // 위아래 끝(글자 띠)은 덜 고름
   let out = img.extract({ left, top, width: w, height: h });
-  if (Math.random() < 0.7) out = out.flop(); // 좌우 뒤집기
+  if (allowFlip && Math.random() < 0.7) out = out.flop(); // 좌우 뒤집기 (제품 글씨가 있으면 안 함 — 글자가 거울처럼 뒤집힘)
   return out.resize(width, height, { fit: "fill" }).png().toBuffer();
 }
 
