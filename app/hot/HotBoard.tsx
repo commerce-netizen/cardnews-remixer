@@ -3,6 +3,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { HotData, HotPeriod, HotPost, HotSort } from "@/lib/hot";
+import { CATEGORIES, categorize, type HotCategory } from "@/lib/hot-category";
+
+const HIDDEN_KEY = "hot.hiddenCategories.v1";
 
 const PERIODS: { key: HotPeriod; label: string; hint: string }[] = [
   { key: "day", label: "일일", hint: "모든 게시물을 최근 하루 동안 늘어난 반응 순으로" },
@@ -39,6 +42,22 @@ export default function HotBoard() {
   const [period, setPeriod] = useState<HotPeriod>("day");
   const [sort, setSort] = useState<HotSort>("likes");
   const [account, setAccount] = useState<string>("all");
+  // 카테고리 필터: 끈 카테고리만 기억한다 (처음엔 전부 켜짐). 다음에 열어도 그대로
+  const [hidden, setHidden] = useState<HotCategory[]>([]);
+  useEffect(() => {
+    try {
+      const v = JSON.parse(localStorage.getItem(HIDDEN_KEY) || "[]");
+      if (Array.isArray(v)) setHidden(v.filter((k) => CATEGORIES.some((c) => c.key === k)));
+    } catch {}
+  }, []);
+  const saveHidden = (next: HotCategory[]) => {
+    setHidden(next);
+    try {
+      localStorage.setItem(HIDDEN_KEY, JSON.stringify(next));
+    } catch {}
+  };
+  const toggleCat = (k: HotCategory) => saveHidden(hidden.includes(k) ? hidden.filter((h) => h !== k) : [...hidden, k]);
+  const onlyCat = (k: HotCategory) => saveHidden(CATEGORIES.map((c) => c.key).filter((c) => c !== k));
 
   useEffect(() => {
     fetch("/api/hot")
@@ -50,14 +69,38 @@ export default function HotBoard() {
       .catch((e) => setError((e as Error).message || "인기 게시물을 불러오지 못했어요."));
   }, []);
 
-  const list: HotPost[] = useMemo(() => {
+  // 게시물마다 카테고리 (캡션으로 판단)
+  const catOf = useMemo(() => {
+    const m = new Map<string, HotCategory>();
+    if (data) for (const p of Object.values(data.posts)) m.set(p.code, categorize(p.caption));
+    return m;
+  }, [data]);
+
+  // 기간·계정까지 고른 게시물 (카테고리 필터 전) — 카테고리별 개수 표시에 씀
+  const pool: HotPost[] = useMemo(() => {
     if (!data) return [];
     return (data.lists[period]?.[sort] ?? [])
       .map((c) => data.posts[c])
-      .filter((p): p is HotPost => !!p && !!p.thumb && (account === "all" || p.account === account))
-      .sort((a, b) => score(b, period, sort) - score(a, period, sort) || b[sort] - a[sort])
-      .slice(0, SHOW);
+      .filter((p): p is HotPost => !!p && !!p.thumb && (account === "all" || p.account === account));
   }, [data, period, sort, account]);
+
+  const counts = useMemo(() => {
+    const m = new Map<HotCategory, number>();
+    for (const p of pool) {
+      const k = catOf.get(p.code) ?? "etc";
+      m.set(k, (m.get(k) ?? 0) + 1);
+    }
+    return m;
+  }, [pool, catOf]);
+
+  const list: HotPost[] = useMemo(
+    () =>
+      pool
+        .filter((p) => !hidden.includes(catOf.get(p.code) ?? "etc"))
+        .sort((a, b) => score(b, period, sort) - score(a, period, sort) || b[sort] - a[sort])
+        .slice(0, SHOW),
+    [pool, hidden, catOf, period, sort],
+  );
 
   const now = data ? Date.parse(data.updatedAt) : Date.now();
   const remix = (p: HotPost) => {
@@ -110,6 +153,30 @@ export default function HotBoard() {
             ))}
           </select>
         </div>
+        <div className="hot-cats" role="group" aria-label="카테고리 필터">
+          <span className="hot-cats-label">카테고리</span>
+          {CATEGORIES.filter((c) => (counts.get(c.key) ?? 0) > 0 || !hidden.includes(c.key)).map((c) => {
+            const on = !hidden.includes(c.key);
+            return (
+              <button
+                key={c.key}
+                type="button"
+                className={`hot-cat${on ? " on" : ""}`}
+                aria-pressed={on}
+                onClick={() => toggleCat(c.key)}
+                onDoubleClick={() => onlyCat(c.key)}
+                title={on ? "누르면 이 카테고리를 숨겨요 (두 번 누르면 이것만 보기)" : "누르면 다시 보여요"}
+              >
+                {c.label} <small>{counts.get(c.key) ?? 0}</small>
+              </button>
+            );
+          })}
+          {hidden.length > 0 && (
+            <button type="button" className="hot-cat-reset" onClick={() => saveHidden([])}>
+              전체 보기
+            </button>
+          )}
+        </div>
         <p className="muted small" style={{ margin: 0 }}>
           {PERIODS.find((p) => p.key === period)?.hint} 보여 드려요. 사진 게시물은 인스타가 조회수를 공개하지 않아서 좋아요·댓글로 순위를 매겨요.
         </p>
@@ -124,7 +191,16 @@ export default function HotBoard() {
       )}
       {data && list.length === 0 && (
         <div className="hot-empty">
-          <p>아직 모은 게시물이 없어요. 내일 아침 6시 수집 후 다시 열어 주세요.</p>
+          {pool.length > 0 ? (
+            <p>
+              켜 둔 카테고리에 맞는 게시물이 없어요.{" "}
+              <button type="button" className="hot-cat-reset" onClick={() => saveHidden([])}>
+                전체 보기
+              </button>
+            </p>
+          ) : (
+            <p>아직 모은 게시물이 없어요. 내일 아침 6시 수집 후 다시 열어 주세요.</p>
+          )}
         </div>
       )}
 
