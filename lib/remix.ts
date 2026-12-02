@@ -438,15 +438,23 @@ export async function remix(req: RemixRequest): Promise<RemixResult> {
     throw new RemixError("각색 결과를 만들지 못했어요. 다시 한 번 눌러 주세요.");
   }
   // 레시피는 지금 흐름 그대로. 일반 카드뉴스만 글을 글로만 다시 각색 (실패하면 1차 결과 사용)
+  const writtenOf = (p: Parsed) => [...p.slides.map((sl) => `${sl.title}\n${sl.body}`), p.caption].join("\n");
+  const originalOf = (p: Parsed) => [...p.slides.map((sl) => sl.original), caption].join("\n");
+  // 시간 절약: 1차 글에서 이미 '그 배우'처럼 이름을 숨겼으면, 이름 뽑기를 2차 각색과 **동시에** 시작해 둔다
+  const early =
+    !first.recipe && new RegExp(VAGUE_PERSON.source).test(writtenOf(first))
+      ? namesFromText(openai({ maxRetries: 0, timeout: 40_000 }), originalOf(first))
+      : null;
   const out = first.recipe ? first : ((await rewriteFromText(first, caption, 270_000 - (Date.now() - startedAt))) ?? first);
   // 일반 카드뉴스: 이름이 '그 배우'로 숨겨졌으면 글자에서 이름을 따로 뽑아 되돌리고, 댓글 키워드는 원본 그대로
-  const allOriginal = [...out.slides.map((sl) => sl.original), caption].join("\n");
-  const written = [...out.slides.map((sl) => `${sl.title}\n${sl.body}`), out.caption].join("\n");
+  const allOriginal = originalOf(out);
+  const written = writtenOf(out);
   let names = out.names.filter((n) => n && allOriginal.includes(n));
   if (!out.recipe && new RegExp(VAGUE_PERSON.source).test(written)) {
     const left = 285_000 - (Date.now() - startedAt);
-    if (left > 20_000) names = [...new Set([...names, ...(await namesFromText(openai({ maxRetries: 0, timeout: Math.min(40_000, left - 5_000) }), allOriginal))])];
-  }
+    const found = early ? await early : left > 20_000 ? await namesFromText(openai({ maxRetries: 0, timeout: Math.min(40_000, left - 5_000) }), allOriginal) : [];
+    names = [...new Set([...names, ...found])];
+  } else if (early) early.catch(() => {});
   const kw = out.recipe ? "" : ctaKeyword(allOriginal);
   // CTA·고지·DM 인트로는 화면에서 템플릿 설정대로 붙인다 (lib/caption.ts, lib/dm.ts)
   return {
