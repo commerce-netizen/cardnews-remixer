@@ -340,12 +340,57 @@ export function restoreNames(text: string, original: string, names: string[]): s
 
 type Parsed = z.infer<typeof ResultSchema>;
 
+const ReadSchema = z.object({
+  recipe: z.boolean().describe("음식·요리·레시피를 소개하는 카드뉴스인지 (아니면 정치·시사·패션·뷰티·매거진·생활정보·상품 소개 등 일반 카드뉴스)"),
+  slides: z.array(z.object({ original: z.string().describe("이 슬라이드에 적힌 글자 전부를 그대로, 줄바꿈 유지. 글자가 없으면 빈 문자열") })),
+});
+
+/**
+ * 시간 단축용 '빠른 읽기' — 각색 없이 슬라이드 글자만 옮겨 적고 종류만 판단한다.
+ * 1차 각색과 **동시에** 돌려서, 일반 카드뉴스면 1차가 끝나기 전에 2차(글만 보고 각색)를 시작한다.
+ * 종류·레시피 글은 여전히 1차 결과가 최종 — 이 결과는 2차 각색의 재료로만 쓴다.
+ */
+async function readSlides(content: ResponseInputContent[], n: number, signal: AbortSignal) {
+  const res = await openai({ maxRetries: 1, timeout: 90_000 })
+    .responses.parse(
+      {
+        model: TEXT_MODEL,
+        instructions:
+          "인스타그램 카드뉴스 슬라이드들입니다. 각색하지 말고, 슬라이드마다 사진 위에 적힌 글자를 빠짐없이 그대로 옮겨 적으세요(줄바꿈 유지, 순서대로). " +
+          `슬라이드 수(${n}장)와 같은 개수로 돌려주세요. 그리고 음식·요리·레시피 카드뉴스인지 판단하세요.`,
+        input: [{ role: "user", content }],
+        text: { format: zodTextFormat(ReadSchema, "slide_read") },
+        reasoning: { effort: "low" },
+        max_output_tokens: 8000,
+        store: false,
+      },
+      { signal },
+    )
+    .catch((e) => {
+      if (!signal.aborted) console.error("[remix] 빠른 읽기 실패", e);
+      return null;
+    });
+  const out = res && res.status !== "incomplete" ? res.output_parsed : null;
+  return out && out.slides.length === n ? out : null;
+}
+
+/** 빠른 읽기 글이 1차가 읽은 원본 글과 비슷한 양인지 (많이 빠뜨렸으면 그 결과로 쓴 2차 각색은 버린다) */
+const readCovers = (read: string[], first: string[]) => {
+  const len = (a: string[]) => a.join("").replace(/\s/g, "").length;
+  return len(read) >= len(first) * 0.7;
+};
+
 /**
  * 일반 카드뉴스 글은 **글만 보고** 다시 쓴다.
  * 사진을 같이 주면 AI가 사진 속 실존 인물을 의식해 이름을 '그 배우'로 숨기고, 사진 분위기 쪽으로 글이 흐려진다.
  * 1차(사진 포함) 결과에서 읽어 낸 원본 글(original)과 원본 캡션만 텍스트로 넘긴다. 사진 각색은 image-gen이 따로 한다.
  */
-async function rewriteFromText(first: Parsed, caption: string, timeLeft: number): Promise<Parsed | null> {
+async function rewriteFromText(
+  first: Pick<Parsed, "slides" | "commerce">,
+  caption: string,
+  timeLeft: number,
+  signal?: AbortSignal,
+): Promise<Parsed | null> {
   if (timeLeft < 45_000) return null; // 시간이 모자라면 1차 결과로 (서버 시간 제한에 걸려 통째로 실패하는 것보다 낫다)
   const text = [
     "아래는 인스타그램 카드뉴스의 원본 글입니다(사진 속 글자를 옮긴 것). 장 수와 순서를 그대로 유지해 각색해 주세요.",
@@ -362,8 +407,9 @@ async function rewriteFromText(first: Parsed, caption: string, timeLeft: number)
       reasoning: { effort: "medium" },
       max_output_tokens: 12000,
       store: false,
-    })
+    }, { signal })
     .catch((e) => {
+      if (signal?.aborted) return null;
       // 두 번째 각색이 실패해도(시간 초과 포함) 1차 결과로 마무리한다. 키·잔액 문제만 그대로 알림
       if (e instanceof OpenAI.APIError && (e.status === 401 || e.status === 402)) throw e;
       console.error("[remix] 글 각색(텍스트) 실패", e);
@@ -402,6 +448,23 @@ export async function remix(req: RemixRequest): Promise<RemixResult> {
   ];
   content.push({ type: "input_text", text: parts.filter(Boolean).join("\n\n") });
 
+  // 일반 카드뉴스면 바로 2차 각색까지 미리 시작 (사진만 있는 경우). 1차와 동시에 진행된다
+  const ahead = new AbortController();
+  const pre2nd =
+    images.length && !slideText
+      ? readSlides(content.slice(0, -1), images.length, ahead.signal)
+          .then((read) =>
+            read && !read.recipe
+              ? rewriteFromText(
+                  { slides: read.slides.map((x) => ({ original: x.original, title: "", body: "" })), commerce: false },
+                  caption,
+                  270_000 - (Date.now() - startedAt),
+                  ahead.signal,
+                ).then((r) => (r ? { r, read } : null))
+              : null,
+          )
+          .catch(() => null)
+      : null;
   const response = await openai().responses.parse({
     model: TEXT_MODEL,
     instructions: SYSTEM,
@@ -417,6 +480,9 @@ export async function remix(req: RemixRequest): Promise<RemixResult> {
     // 응답이 잘렸거나 JSON이 깨진 경우
     console.error("[remix] 응답 해석 실패", e);
     throw new RemixError("각색 결과를 만들지 못했어요. 다시 한 번 눌러 주세요.");
+  }).catch((e) => {
+    ahead.abort();
+    throw e;
   });
 
   if (response.status === "incomplete") {
@@ -445,7 +511,17 @@ export async function remix(req: RemixRequest): Promise<RemixResult> {
     !first.recipe && new RegExp(VAGUE_PERSON.source).test(writtenOf(first))
       ? namesFromText(openai({ maxRetries: 0, timeout: 40_000 }), originalOf(first))
       : null;
-  const out = first.recipe ? first : ((await rewriteFromText(first, caption, 270_000 - (Date.now() - startedAt))) ?? first);
+  let out: Parsed = first;
+  if (first.recipe) {
+    ahead.abort(); // 레시피는 지금 흐름 그대로 — 미리 시작한 작업은 취소
+  } else {
+    // 미리 시작한 2차 각색을 쓴다. 장 수가 다르거나 원본 글을 많이 빠뜨렸으면 예전처럼 1차 원본으로 다시
+    const pre = pre2nd ? await pre2nd : null;
+    const ok = pre && pre.r.slides.length === first.slides.length && readCovers(pre.read.slides.map((x) => x.original), first.slides.map((x) => x.original));
+    const second = ok ? pre.r : await rewriteFromText(first, caption, 270_000 - (Date.now() - startedAt));
+    // 원본 글(original)·광고 여부는 1차 결과 그대로
+    out = second ? { ...second, commerce: first.commerce, slides: second.slides.map((sl, i) => ({ ...sl, original: first.slides[i].original })) } : first;
+  }
   // 일반 카드뉴스: 이름이 '그 배우'로 숨겨졌으면 글자에서 이름을 따로 뽑아 되돌리고, 댓글 키워드는 원본 그대로
   const allOriginal = originalOf(out);
   const written = writtenOf(out);
