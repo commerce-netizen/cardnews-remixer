@@ -498,40 +498,103 @@ export async function keepPerson(
           rects.map((r) => `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" rx="6" fill="${fill}"/>`).join("") +
           "</svg>",
       );
-    // OpenAI 마스크: 투명한 곳만 고친다
-    const mask = await sharp(svg("black", "white"))
-      .png()
-      .toBuffer()
-      .then((m) => sharp(m).ensureAlpha().raw().toBuffer({ resolveWithObject: true }))
-      .then(({ data, info }) => {
-        for (let i = 0; i < data.length; i += 4) data[i + 3] = data[i] < 128 ? 0 : 255;
-        return sharp(data, { raw: { width: info.width, height: info.height, channels: 4 } }).png().toBuffer();
+    // AI 결과를 덮을 자리(글자 자리, 가장자리는 부드럽게) — 인물 픽셀은 원본 그대로
+    const alphaFull = await sharp(svg("white", "black")).blur(6).greyscale().toColourspace("b-w").png().toBuffer();
+    const maskFull = await sharp(svg("black", "white")).png().toBuffer();
+
+    /** 한 구역(사진 전체 또는 글자 주변만 잘라 낸 부분)의 글자 자리를 지워 메운 조각 */
+    const inpaint = async (r: Region, size: string) => {
+      const [sw, sh] = size.split("x").map(Number);
+      const cut = (buf: Buffer) => sharp(buf).extract({ left: r.x, top: r.y, width: r.w, height: r.h });
+      const src = await cut(orig).resize(sw, sh, { fit: "fill" }).png().toBuffer();
+      // OpenAI 마스크: 투명한 곳만 고친다
+      const mask = await cut(maskFull)
+        .resize(sw, sh, { fit: "fill" })
+        .ensureAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true })
+        .then(({ data, info }) => {
+          for (let i = 0; i < data.length; i += 4) data[i + 3] = data[i] < 128 ? 0 : 255;
+          return sharp(data, { raw: { width: info.width, height: info.height, channels: 4 } }).png().toBuffer();
+        });
+      const res = await client.images.edit({
+        ...common,
+        size: size as typeof common.size,
+        n: 1,
+        output_format: "png",
+        image: await toFile(src, "slide.png", { type: "image/png" }),
+        mask: await toFile(mask, "mask.png", { type: "image/png" }),
+        prompt: [
+          "Remove ONLY the overlaid text, caption boxes, labels, watermarks and stickers inside the masked areas,",
+          "(text printed on a product package or a sign is part of the photo — if any is inside the mask, keep it as it was),",
+          "and fill those areas with exactly what would naturally be behind them (continue the clothing, body, background, wall, etc.).",
+          "Do not change anything else. Keep the person, face, hair, glasses, clothes, pose, lighting and colors exactly the same.",
+          "No text, letters or logos in the result. 글상자·자막·워터마크만 지우고 나머지는 그대로.",
+        ].join("\n"),
       });
-    const res = await client.images.edit({
-      ...common,
-      n: 1,
-      output_format: "png",
-      image: await toFile(orig, "slide.png", { type: "image/png" }),
-      mask: await toFile(mask, "mask.png", { type: "image/png" }),
-      prompt: [
-        "Remove ONLY the overlaid text, caption boxes, labels, watermarks and stickers inside the masked areas,",
-        "(text printed on a product package or a sign is part of the photo — if any is inside the mask, keep it as it was),",
-        "and fill those areas with exactly what would naturally be behind them (continue the clothing, body, background, wall, etc.).",
-        "Do not change anything else. Keep the person, face, hair, glasses, clothes, pose, lighting and colors exactly the same.",
-        "No text, letters or logos in the result. 글상자·자막·워터마크만 지우고 나머지는 그대로.",
-      ].join("\n"),
-    });
-    const b64 = res.data?.[0]?.b64_json;
-    if (!b64) throw new UserFacingError("새 사진을 만들지 못했어요. 다시 한 번 눌러 주세요.");
-    // AI 결과는 글자 자리에만 쓴다(가장자리는 부드럽게) — 인물 픽셀은 원본 그대로
-    const patch = await sharp(Buffer.from(b64, "base64")).resize(W, H, { fit: "fill" }).removeAlpha().toBuffer();
-    const alpha = await sharp(svg("white", "black")).blur(6).greyscale().toColourspace("b-w").raw().toBuffer();
-    const patched = await sharp(patch).joinChannel(alpha, { raw: { width: W, height: H, channels: 1 } }).png().toBuffer();
-    base = await sharp(orig).composite([{ input: patched }]).png().toBuffer();
+      const b64 = res.data?.[0]?.b64_json;
+      if (!b64) throw new UserFacingError("새 사진을 만들지 못했어요. 다시 한 번 눌러 주세요.");
+      const patch = await sharp(Buffer.from(b64, "base64")).resize(r.w, r.h, { fit: "fill" }).removeAlpha().toBuffer();
+      const alpha = await cut(alphaFull).greyscale().toColourspace("b-w").raw().toBuffer();
+      return {
+        input: await sharp(patch).joinChannel(alpha, { raw: { width: r.w, height: r.h, channels: 1 } }).png().toBuffer(),
+        left: r.x,
+        top: r.y,
+      };
+    };
+
+    // 비용·시간 절약: 사진 전체가 아니라 글자 주변만 잘라 고친다 (AI 비용은 만드는 넓이에 비례)
+    const crops = FLEX_SIZE ? overlayCrops(rects, W, H) : null;
+    let patches: { input: Buffer; left: number; top: number }[];
+    try {
+      if (!crops) throw new Error("full");
+      patches = await Promise.all(crops.map((c) => inpaint(c.region, c.size)));
+    } catch (e) {
+      if (crops && !(e instanceof OpenAI.APIError && e.status === 400)) throw e;
+      // 잘라 고치기가 안 되는 모델·크기면 예전처럼 사진 전체로
+      patches = [await inpaint({ x: 0, y: 0, w: W, h: H }, common.size)];
+    }
+    base = await sharp(orig).composite(patches).png().toBuffer();
   }
   // 사용자 결정: 인물 사진은 글자만 지우고 그대로 쓴다 (확대·뒤집기 없음)
   const out = await sharp(base).jpeg({ quality: 92 }).toBuffer();
   return `data:image/jpeg;base64,${out.toString("base64")}`;
+}
+
+type Region = { x: number; y: number; w: number; h: number };
+
+/** 크기를 마음대로 정할 수 있는 모델(gpt-image-2.5 계열)만 잘라 고치기를 쓴다 */
+const FLEX_SIZE = /^gpt-image-2\.5/.test(IMAGE_MODEL);
+
+/**
+ * 글자 자리 전체를 감싸는 직사각형 하나(주변 배경 여유 포함)와, AI에 요청할 크기를 정한다.
+ * 이미지 모델은 최소 약 65만 픽셀·비율 3:1 이내라서 그 조건에 맞춰 키운다.
+ * 사진 전체 대비 아끼는 게 15% 미만이면 null → 사진 전체를 고친다(예전 방식).
+ */
+const MIN_PIXELS = 655_360;
+const FULL_PIXELS = 1088 * 1360;
+export function overlayCrops(rects: Region[], W: number, H: number): { region: Region; size: string }[] | null {
+  if (!rects.length) return null;
+  const ctx = Math.round(Math.min(W, H) * 0.1); // 지운 자리를 자연스럽게 메우도록 주변 배경 여유
+  const x1 = Math.min(...rects.map((r) => r.x)), y1 = Math.min(...rects.map((r) => r.y));
+  const x2 = Math.max(...rects.map((r) => r.x + r.w)), y2 = Math.max(...rects.map((r) => r.y + r.h));
+  let w = Math.min(W, x2 - x1 + ctx * 2), h = Math.min(H, y2 - y1 + ctx * 2);
+  // 비율 3:1 이내
+  h = Math.min(H, Math.max(h, Math.ceil(w / 3)));
+  w = Math.min(W, Math.max(w, Math.ceil(h / 3)));
+  const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2;
+  const region = {
+    x: Math.round(Math.min(Math.max(0, cx - w / 2), W - w)),
+    y: Math.round(Math.min(Math.max(0, cy - h / 2), H - h)),
+    w: Math.round(w),
+    h: Math.round(h),
+  };
+  // 요청 크기: 원본 해상도 그대로(16의 배수), 최소 픽셀 수에 모자라면 같은 비율로 키운다
+  const k = Math.max(1, Math.sqrt(MIN_PIXELS / (region.w * region.h)));
+  const s = (n: number) => Math.ceil((n * k) / 16) * 16;
+  const sw = s(region.w), sh = s(region.h);
+  if (sw * sh > FULL_PIXELS * 0.85) return null;
+  return [{ region, size: `${sw}x${sh}` }];
 }
 
 /**
