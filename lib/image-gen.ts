@@ -305,6 +305,56 @@ async function photoKind(client: OpenAI, image: string, retry = 1): Promise<Kind
   return kind;
 }
 
+const OverlaySchema = z.object({
+  boxes: z.array(
+    z.object({
+      what: z.string().describe("무엇인지 짧게: 글상자, 자막, 워터마크, 계정명, 라벨, 스티커 등"),
+      x1: z.number().int().describe("왼쪽 끝, 0~1000"),
+      y1: z.number().int().describe("위쪽 끝, 0~1000"),
+      x2: z.number().int().describe("오른쪽 끝, 0~1000"),
+      y2: z.number().int().describe("아래쪽 끝, 0~1000"),
+    }),
+  ),
+});
+
+/**
+ * 인물 장 전용 — 사진 위에 덧씌운 것들의 위치를 **고해상도로** 정확히 찾는다.
+ * (종류 판별은 저해상도라 위치가 부정확: 글상자가 반만 지워지고 흐린 워터마크는 못 찾던 원인)
+ * check=true 면 지운 결과에 남은 것만 찾는다. 실패하면 null.
+ */
+async function findOverlays(client: OpenAI, image: string, check = false): Promise<Box[] | null> {
+  const res = await client.responses
+    .parse({
+      model: TEXT_MODEL,
+      instructions: [
+        check
+          ? "This photo was supposed to have ALL overlaid text removed. Find anything overlaid that is STILL visible, even partially or faintly (leftover letters, half-erased text boxes, faint watermarks). If nothing is left, return an empty list."
+          : "Find EVERYTHING that was overlaid on top of this photo after it was taken.",
+        "Overlays include: titles and captions, white/black/colored or translucent text boxes (box the WHOLE box from its left edge to its right edge, including every line of text in it),",
+        "highlighted text, subtitles, corner labels like [광고] or '이 이미지는 참고용입니다', account names/handles,",
+        "LARGE SEMI-TRANSPARENT WATERMARKS written faintly across the picture (often over the person's body or the background — look carefully, they can be very faint), logos added on top, emoji and stickers.",
+        "Do NOT include text physically printed on clothing, products, packaging or real signs in the scene.",
+        "Coordinates are integers 0~1000 relative to the image width/height. Make every box generous: it must fully contain the overlay with some margin.",
+      ].join("\n"),
+      input: [{ role: "user", content: [{ type: "input_image", image_url: image, detail: "high" }] }],
+      text: { format: zodTextFormat(OverlaySchema, "overlays") },
+      reasoning: { effort: "low" },
+      max_output_tokens: 6000,
+      store: false,
+    })
+    .catch((e) => {
+      if (e instanceof OpenAI.APIError && (e.status === 401 || e.status === 402)) throw e;
+      console.error("[image-gen] 글자 위치 찾기 실패", e);
+      return null;
+    });
+  const out = res && res.status !== "incomplete" ? res.output_parsed : null;
+  if (!out) return null;
+  const c = (n: number) => Math.min(1, Math.max(0, n / 1000));
+  return out.boxes
+    .map((b) => ({ x: c(Math.min(b.x1, b.x2)), y: c(Math.min(b.y1, b.y2)), w: c(Math.abs(b.x2 - b.x1)), h: c(Math.abs(b.y2 - b.y1)) }))
+    .filter((b) => b.w > 0.005 && b.h > 0.005 && b.w * b.h < 0.6);
+}
+
 /** 음식이 아닌 카드뉴스 사진: 같은 주제·분위기의 새 사진 (글자 제거, 실존 인물·로고 재현 금지) */
 function generalPrompt() {
   return [
@@ -395,6 +445,7 @@ export async function remakeSlideImage({ image, title = "", body = "", recipe = 
   if (!image && !topic) throw new UserFacingError("먼저 사진을 넣거나 글을 적어 주세요.");
   const source = image ? parseDataUrl(image) : null;
   if (isMockMode()) return mockImage();
+  const startedAt = Date.now();
 
   const common = {
     model: IMAGE_MODEL,
@@ -413,7 +464,10 @@ export async function remakeSlideImage({ image, title = "", body = "", recipe = 
   } else {
     const kind = await photoKind(client, image!);
     // 사람이 주인공인 장: 인물은 손대지 않는다 — 원본 그대로 두고 덧씌운 글자 자리만 지워 메운다
-    if (kind?.person && !kind.food) return keepPerson(client, source.data, kind.overlays, { model: common.model, size: common.size, quality: common.quality });
+    if (kind?.person && !kind.food) {
+      const precise = await findOverlays(client, image!);
+      return keepPerson(client, source.data, [...kind.overlays, ...(precise ?? [])], { model: common.model, size: common.size, quality: common.quality }, startedAt + 225_000);
+    }
     // 제품명·상호가 보이는 장: 사진은 새로 각색하되 제품·포장·간판 글씨는 그대로 또렷하게 (뒤집기 없음)
     if (kind?.brand) {
       // 자르지 않고 통째로 — 잘라 넣으면 뚜껑 같은 부분이 사라져 AI가 제품 모양을 새로 지어낸다 (튜브 → 파우치)
@@ -477,11 +531,39 @@ export async function keepPerson(
   input: Buffer,
   boxes: Box[],
   common: { model: string; size: string; quality: Quality },
+  deadline = Date.now() + 200_000,
 ): Promise<string> {
+  let out = await erase(client, input, boxes, common);
+  // 지운 뒤 다시 검사: 덧씌운 글자·워터마크가 남아 있으면 그 자리만 한 번 더 지운다 (최대 2번)
+  // 서버 시간 제한(240초)에 걸려 통째로 실패하지 않게, 남은 시간이 넉넉할 때만
+  for (let round = 0; round < 2 && deadline - Date.now() > 100_000; round++) {
+    const left = await findOverlays(client, `data:image/png;base64,${out.toString("base64")}`, true);
+    if (!left?.length) break;
+    const again = await erase(client, out, left, common).catch((e) => {
+      if (e instanceof OpenAI.APIError && (e.status === 401 || e.status === 402)) throw e;
+      console.error("[image-gen] 남은 글자 다시 지우기 실패", e);
+      return null;
+    });
+    if (!again) break;
+    out = again;
+  }
+  // 사용자 결정: 인물 사진은 글자만 지우고 그대로 쓴다 (확대·뒤집기 없음)
+  const jpg = await sharp(out).jpeg({ quality: 92 }).toBuffer();
+  return `data:image/jpeg;base64,${jpg.toString("base64")}`;
+}
+
+/** 덧씌운 글자 자리만 AI로 지워 메운다. 그 밖의 픽셀은 원본 그대로. 결과는 PNG */
+async function erase(
+  client: OpenAI,
+  input: Buffer,
+  boxes: Box[],
+  common: { model: string; size: string; quality: Quality },
+): Promise<Buffer> {
   const img = sharp(input).rotate();
   const { width: W = 1080, height: H = 1350 } = await img.metadata();
   const orig = await img.png().toBuffer();
-  const pad = 0.025;
+  // 글상자 가장자리·그림자까지 덮도록 넉넉하게 (좁게 잡으면 글상자가 반만 지워진다)
+  const pad = 0.04;
   const rects = boxes
     .map((b) => {
       const x = Math.max(0, b.x - pad), y = Math.max(0, b.y - pad);
@@ -556,9 +638,7 @@ export async function keepPerson(
     }
     base = await sharp(orig).composite(patches).png().toBuffer();
   }
-  // 사용자 결정: 인물 사진은 글자만 지우고 그대로 쓴다 (확대·뒤집기 없음)
-  const out = await sharp(base).jpeg({ quality: 92 }).toBuffer();
-  return `data:image/jpeg;base64,${out.toString("base64")}`;
+  return base;
 }
 
 type Region = { x: number; y: number; w: number; h: number };
