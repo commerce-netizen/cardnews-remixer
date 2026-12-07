@@ -5,7 +5,6 @@ import { randomUUID } from "node:crypto";
 import { seal, unseal } from "@/lib/secret-box";
 import { AUTH_ENABLED } from "@/lib/supabase/env";
 import { supabaseAdmin } from "@/lib/supabase/server";
-import { refreshToken } from "./instagram";
 import type { Account, Automation, AutomationConfig } from "./types";
 
 /**
@@ -97,7 +96,7 @@ export async function accountByIg(igUserId: string): Promise<AccountRow | null> 
 }
 
 /** 연결(다시 연결 포함). 다른 회원이 이미 연결해 쓰는 인스타 계정이면 막는다 */
-export async function saveAccount(userId: string, p: { igUserId: string; username: string; name?: string; picture?: string }, token: string, expiresAt: string): Promise<void> {
+export async function saveAccount(userId: string, p: { igUserId: string; username: string; name?: string; picture?: string }, token: string, expiresAt: string | null): Promise<void> {
   const now = new Date().toISOString();
   if (DEV) {
     return devEdit((db) => {
@@ -123,25 +122,10 @@ export async function setAccountStatus(id: string, status: Account["status"]): P
   must(await supabaseAdmin().from("autodm_accounts").update({ status, updated_at: new Date().toISOString() }).eq("id", id));
 }
 
-/** 쓸 수 있는 토큰 (60일짜리 — 만료 10일 안쪽이면 먼저 연장) */
+/** 쓸 수 있는 토큰 (통합 로그인 구성에서 만료 '없음'이면 계속 쓴다. 만료됐으면 '다시 연결 필요'로 표시) */
 export async function accountToken(a: AccountRow): Promise<string> {
-  const token = dec(a.tokenEnc);
-  const left = a.tokenExpiresAt ? new Date(a.tokenExpiresAt).getTime() - Date.now() : Infinity;
-  if (left <= 0) {
-    await setAccountStatus(a.id, "expired");
-    return token;
-  }
-  if (left < 10 * 864e5) {
-    try {
-      const r = await refreshToken(token);
-      if (DEV) devEdit((db) => db.accounts.forEach((x) => x.id === a.id && Object.assign(x, { tokenEnc: enc(r.token), tokenExpiresAt: r.expiresAt })));
-      else must(await supabaseAdmin().from("autodm_accounts").update({ token_enc: enc(r.token), token_expires_at: r.expiresAt }).eq("id", a.id));
-      return r.token;
-    } catch (e) {
-      console.error("[autodm] 토큰 연장 실패", a.username, (e as Error).message);
-    }
-  }
-  return token;
+  if (a.tokenExpiresAt && new Date(a.tokenExpiresAt).getTime() <= Date.now()) await setAccountStatus(a.id, "expired");
+  return dec(a.tokenEnc);
 }
 
 /* ── 자동 DM ── */

@@ -1,14 +1,19 @@
-import { GRAPH, MOCK } from "./config";
-
-type Creds = { id: string; secret: string } | null;
+import { MOCK } from "./config";
 import type { Media } from "./types";
 
 /**
- * 인스타그램 API (Instagram API with Instagram Login — 페이스북 페이지 없이 인스타 프로페셔널 계정만으로 연결).
- * 필요한 권한: instagram_business_basic, instagram_business_manage_comments, instagram_business_manage_messages
+ * 인스타그램 API — Meta '통합 로그인(Instagram API with Unified Login)' 방식.
+ * (2026년 새 Meta 앱은 이 방식만 쓸 수 있다. 수강생은 인스타 또는 페이스북으로 로그인, 페이스북 페이지 불필요)
+ *  - 로그인: facebook.com/dialog/oauth + config_id (Meta 앱 › 통합 로그인 구성에서 만든 ID)
+ *  - 토큰: 비즈니스 통합 시스템 사용자 토큰 — Meta 앱 ID·시크릿으로 교환
+ *  - API: graph.facebook.com, 항상 인스타 계정 ID로 호출 (/me 는 시스템 사용자라 안 됨)
+ * 권한: instagram_basic, instagram_manage_comments, instagram_manage_messages
  * AUTODM_MOCK=1 이면 실제로 보내지 않고 서버 로그에만 찍는다.
  */
-export const SCOPES = ["instagram_business_basic", "instagram_business_manage_comments", "instagram_business_manage_messages"];
+export const GRAPH_VERSION = process.env.INSTAGRAM_GRAPH_VERSION || "v27.0";
+const GRAPH = `https://graph.facebook.com/${GRAPH_VERSION}`;
+
+export type Creds = { id: string; secret: string; configId: string } | null;
 
 export class IgError extends Error {
   constructor(message: string, public code?: number, public subcode?: number) {
@@ -27,64 +32,59 @@ async function ig<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
+const isMock = (token: string) => MOCK && token.startsWith("mock");
 
 /* ── 연결(로그인) ── */
 
 export function authorizeUrl(creds: Creds, redirectUri: string, state: string): string {
   if (MOCK && !creds) return `${redirectUri}?code=mock&state=${encodeURIComponent(state)}`;
   if (!creds) throw new Error("운영자가 아직 인스타그램 연결 설정을 마치지 않았어요.");
-  const u = new URL("https://www.instagram.com/oauth/authorize");
+  const u = new URL(`https://www.facebook.com/${GRAPH_VERSION}/dialog/oauth`);
   u.searchParams.set("client_id", creds.id);
+  u.searchParams.set("config_id", creds.configId);
   u.searchParams.set("redirect_uri", redirectUri);
   u.searchParams.set("response_type", "code");
-  u.searchParams.set("scope", SCOPES.join(","));
+  u.searchParams.set("override_default_response_type", "true");
   u.searchParams.set("state", state);
-  u.searchParams.set("force_reauth", "true");
   return u.toString();
 }
 
-/** 받은 code → 60일짜리 토큰 */
-export async function exchangeCode(creds: Creds, code: string, redirectUri: string): Promise<{ token: string; expiresAt: string; igUserId: string }> {
-  if (MOCK && code === "mock") return { token: "mock-token", expiresAt: new Date(Date.now() + 60 * 864e5).toISOString(), igUserId: "17841400000000001" };
+/** 받은 code → 토큰 (구성에서 만료 '없음'으로 만들면 expiresAt 은 null) */
+export async function exchangeCode(creds: Creds, code: string, redirectUri: string): Promise<{ token: string; expiresAt: string | null }> {
+  if (MOCK && code === "mock") return { token: "mock-token", expiresAt: null };
   if (!creds) throw new Error("운영자가 아직 인스타그램 연결 설정을 마치지 않았어요.");
-  const body = new URLSearchParams({
-    client_id: creds.id,
-    client_secret: creds.secret,
-    grant_type: "authorization_code",
-    redirect_uri: redirectUri,
-    code: code.replace(/#_$/, ""),
-  });
-  const short = await ig<{ access_token: string; user_id: string | number }>("https://api.instagram.com/oauth/access_token", { method: "POST", body });
-  const long = await ig<{ access_token: string; expires_in: number }>(
-    `https://graph.instagram.com/access_token?grant_type=ig_exchange_token&client_secret=${encodeURIComponent(creds.secret)}&access_token=${encodeURIComponent(short.access_token)}`,
-  );
-  return { token: long.access_token, expiresAt: new Date(Date.now() + long.expires_in * 1000).toISOString(), igUserId: String(short.user_id) };
+  const u = new URL(`${GRAPH}/oauth/access_token`);
+  u.searchParams.set("client_id", creds.id);
+  u.searchParams.set("client_secret", creds.secret);
+  u.searchParams.set("redirect_uri", redirectUri);
+  u.searchParams.set("code", code);
+  const r = await ig<{ access_token: string; expires_in?: number }>(u.toString());
+  return { token: r.access_token, expiresAt: r.expires_in ? new Date(Date.now() + r.expires_in * 1000).toISOString() : null };
 }
 
-/** 만료 전에 60일 연장 (발급 24시간 뒤부터 가능) */
-export async function refreshToken(token: string): Promise<{ token: string; expiresAt: string }> {
-  if (MOCK && token.startsWith("mock")) return { token, expiresAt: new Date(Date.now() + 60 * 864e5).toISOString() };
-  const r = await ig<{ access_token: string; expires_in: number }>(
-    `https://graph.instagram.com/refresh_access_token?grant_type=ig_refresh_token&access_token=${encodeURIComponent(token)}`,
-  );
-  return { token: r.access_token, expiresAt: new Date(Date.now() + r.expires_in * 1000).toISOString() };
-}
+export type Profile = { igUserId: string; username: string; name?: string; picture?: string };
 
-export type Profile = { igUserId: string; username: string; name?: string; picture?: string; accountType?: string };
-
-export async function getProfile(token: string): Promise<Profile> {
-  if (MOCK && token.startsWith("mock")) return { igUserId: "17841400000000001", username: "donjakga_test", name: "돈작가 테스트", accountType: "BUSINESS" };
-  const p = await ig<{ user_id?: string; id: string; username: string; name?: string; profile_picture_url?: string; account_type?: string }>(
-    `${GRAPH}/me?fields=user_id,username,name,profile_picture_url,account_type`,
+/** 이번 로그인에서 수강생이 허용한 인스타 계정들 */
+export async function assignedAccounts(token: string): Promise<Profile[]> {
+  if (isMock(token)) return [{ igUserId: "17841400000000001", username: "donjakga_test", name: "돈작가 테스트" }];
+  const r = await ig<{ data: { id: string; username?: string; name?: string; profile_picture_url?: string }[] }>(
+    `${GRAPH}/me/assigned_instagram_accounts?fields=id,username,name,profile_picture_url&limit=50`,
     { headers: bearer(token) },
   );
-  return { igUserId: String(p.user_id ?? p.id), username: p.username, name: p.name, picture: p.profile_picture_url, accountType: p.account_type };
+  const out: Profile[] = [];
+  for (const a of r.data ?? []) {
+    let p = a;
+    if (!p.username) p = { ...p, ...(await ig<typeof a>(`${GRAPH}/${a.id}?fields=username,name,profile_picture_url`, { headers: bearer(token) }).catch(() => ({}))) };
+    out.push({ igUserId: a.id, username: p.username ?? a.id, name: p.name, picture: p.profile_picture_url });
+  }
+  return out;
 }
 
-/** 이 계정의 댓글·DM 알림을 우리 웹훅으로 받게 등록 */
-export async function subscribeWebhooks(token: string): Promise<void> {
-  if (MOCK && token.startsWith("mock")) return;
-  await ig(`${GRAPH}/me/subscribed_apps?subscribed_fields=comments`, { method: "POST", headers: bearer(token) });
+/** 이 계정의 댓글 알림을 우리 웹훅으로 받게 등록 */
+export async function subscribeWebhooks(token: string, igUserId: string): Promise<void> {
+  if (isMock(token)) return;
+  const body = new URLSearchParams({ subscribed_fields: "comments" });
+  await ig(`${GRAPH}/${igUserId}/subscribed_apps`, { method: "POST", headers: bearer(token), body });
 }
 
 /* ── 게시물 ── */
@@ -98,10 +98,10 @@ const MOCK_MEDIA: Media[] = Array.from({ length: 9 }, (_, i) => ({
   timestamp: new Date(Date.now() - i * 864e5).toISOString(),
 }));
 
-export async function listMedia(token: string, after?: string): Promise<{ items: Media[]; next?: string }> {
-  if (MOCK && token.startsWith("mock")) return { items: MOCK_MEDIA };
-  const u = new URL(`${GRAPH}/me/media`);
-  u.searchParams.set("fields", "id,caption,media_type,media_product_type,media_url,thumbnail_url,permalink,timestamp");
+export async function listMedia(token: string, igUserId: string, after?: string): Promise<{ items: Media[]; next?: string }> {
+  if (isMock(token)) return { items: MOCK_MEDIA };
+  const u = new URL(`${GRAPH}/${igUserId}/media`);
+  u.searchParams.set("fields", "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp");
   u.searchParams.set("limit", "24");
   if (after) u.searchParams.set("after", after);
   const r = await ig<{
@@ -121,7 +121,6 @@ export async function listMedia(token: string, after?: string): Promise<{ items:
   };
 }
 
-
 /* ── 보내기 ── */
 
 export type Recipient = { comment_id: string };
@@ -136,8 +135,9 @@ export type OutMessage =
       };
     };
 
+/** 댓글 단 사람에게 비공개 답장(DM) */
 export async function sendMessage(token: string, igUserId: string, recipient: Recipient, message: OutMessage): Promise<void> {
-  if (MOCK && token.startsWith("mock")) {
+  if (isMock(token)) {
     console.log("[autodm:mock] DM →", JSON.stringify(recipient), JSON.stringify(message));
     return;
   }
@@ -150,14 +150,9 @@ export async function sendMessage(token: string, igUserId: string, recipient: Re
 
 /** 댓글에 공개 답글 */
 export async function replyToComment(token: string, commentId: string, message: string): Promise<void> {
-  if (MOCK && token.startsWith("mock")) {
+  if (isMock(token)) {
     console.log("[autodm:mock] 답글 →", commentId, message);
     return;
   }
-  await ig(`${GRAPH}/${commentId}/replies`, {
-    method: "POST",
-    headers: { ...bearer(token), "Content-Type": "application/json" },
-    body: JSON.stringify({ message }),
-  });
+  await ig(`${GRAPH}/${commentId}/replies`, { method: "POST", headers: bearer(token), body: new URLSearchParams({ message }) });
 }
-

@@ -6,9 +6,6 @@ import { LIMITS, defaultConfig, type AutomationConfig } from "./types";
  * - AUTODM_APP_URL (선택) : 이 사이트 주소 (없으면 요청 주소로)
  * - AUTODM_MOCK=1 (개발용) : 인스타 없이 가짜 계정·가짜 발송으로 화면 확인
  */
-export const GRAPH_VERSION = process.env.INSTAGRAM_GRAPH_VERSION || "v23.0";
-export const GRAPH = `https://graph.instagram.com/${GRAPH_VERSION}`;
-
 export const MOCK = process.env.AUTODM_MOCK === "1";
 
 export function appUrl(req?: Request): string {

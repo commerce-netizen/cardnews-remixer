@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { appUrl } from "@/lib/autodm/config";
 import { autodmUser, readState } from "@/lib/autodm/guard";
-import { exchangeCode, getProfile, subscribeWebhooks } from "@/lib/autodm/instagram";
+import { assignedAccounts, exchangeCode, subscribeWebhooks } from "@/lib/autodm/instagram";
 import { saveAccount } from "@/lib/autodm/store";
 import { credsOf, getSettings } from "@/lib/autodm/settings";
 
@@ -22,13 +22,22 @@ export async function GET(req: Request) {
 
   try {
     const t = await exchangeCode(credsOf(await getSettings()), code, `${appUrl(req)}/api/autodm/callback`);
-    const p = await getProfile(t.token);
-    if (p.accountType && !["BUSINESS", "MEDIA_CREATOR", "CREATOR"].includes(p.accountType)) {
-      return back(`error=${encodeURIComponent("프로페셔널 계정(비즈니스·크리에이터)만 연결할 수 있어요. 인스타 설정에서 계정 유형을 바꿔 주세요.")}`);
+    const list = await assignedAccounts(t.token);
+    if (!list.length) return back(`error=${encodeURIComponent("연결할 인스타 계정을 고르지 않았어요. 다시 연결하면서 인스타 계정을 선택해 주세요.")}`);
+    const done: string[] = [];
+    let taken = false;
+    for (const p of list) {
+      try {
+        await saveAccount(user.id, p, t.token, t.expiresAt);
+        await subscribeWebhooks(t.token, p.igUserId);
+        done.push(p.username);
+      } catch (e) {
+        if ((e as Error).message === "TAKEN") taken = true;
+        else throw e;
+      }
     }
-    await subscribeWebhooks(t.token);
-    await saveAccount(user.id, { ...p, igUserId: p.igUserId || t.igUserId }, t.token, t.expiresAt);
-    return back(`connected=${encodeURIComponent(p.username)}`);
+    if (!done.length && taken) return back(`error=${encodeURIComponent("이 인스타 계정은 다른 회원이 이미 연결했어요.")}`);
+    return back(`connected=${encodeURIComponent(done.join(", @"))}`);
   } catch (e) {
     const m = (e as Error).message;
     console.error("[autodm/callback]", m);
