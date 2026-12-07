@@ -1,4 +1,6 @@
-import { GRAPH, MOCK, appCreds } from "./config";
+import { GRAPH, MOCK } from "./config";
+
+type Creds = { id: string; secret: string } | null;
 import type { Media } from "./types";
 
 /**
@@ -28,10 +30,9 @@ const bearer = (token: string) => ({ Authorization: `Bearer ${token}` });
 
 /* ── 연결(로그인) ── */
 
-export function authorizeUrl(redirectUri: string, state: string): string {
-  const creds = appCreds();
+export function authorizeUrl(creds: Creds, redirectUri: string, state: string): string {
   if (MOCK && !creds) return `${redirectUri}?code=mock&state=${encodeURIComponent(state)}`;
-  if (!creds) throw new Error("INSTAGRAM_APP_ID 가 설정되지 않았어요.");
+  if (!creds) throw new Error("운영자가 아직 인스타그램 연결 설정을 마치지 않았어요.");
   const u = new URL("https://www.instagram.com/oauth/authorize");
   u.searchParams.set("client_id", creds.id);
   u.searchParams.set("redirect_uri", redirectUri);
@@ -43,10 +44,9 @@ export function authorizeUrl(redirectUri: string, state: string): string {
 }
 
 /** 받은 code → 60일짜리 토큰 */
-export async function exchangeCode(code: string, redirectUri: string): Promise<{ token: string; expiresAt: string; igUserId: string }> {
+export async function exchangeCode(creds: Creds, code: string, redirectUri: string): Promise<{ token: string; expiresAt: string; igUserId: string }> {
   if (MOCK && code === "mock") return { token: "mock-token", expiresAt: new Date(Date.now() + 60 * 864e5).toISOString(), igUserId: "17841400000000001" };
-  const creds = appCreds();
-  if (!creds) throw new Error("INSTAGRAM_APP_ID 가 설정되지 않았어요.");
+  if (!creds) throw new Error("운영자가 아직 인스타그램 연결 설정을 마치지 않았어요.");
   const body = new URLSearchParams({
     client_id: creds.id,
     client_secret: creds.secret,

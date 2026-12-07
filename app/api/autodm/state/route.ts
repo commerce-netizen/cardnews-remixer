@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { MOCK, appCreds } from "@/lib/autodm/config";
+import { MOCK } from "@/lib/autodm/config";
+import { credsOf, getSettings } from "@/lib/autodm/settings";
 import { autodmUser } from "@/lib/autodm/guard";
 import { listAccounts, listAutomations, publicAccount, publicAutomation } from "@/lib/autodm/store";
 
@@ -13,8 +14,9 @@ export async function GET() {
   const ids = accounts.map((a) => a.id);
   const automations = (await listAutomations(user.id)).filter((a) => ids.includes(a.accountId));
   return NextResponse.json({
-    ready: !!appCreds() || MOCK,
+    ready: !!credsOf(await getSettings()) || MOCK,
     mock: MOCK,
+    admin: user.admin,
     accounts: accounts.map(publicAccount),
     automations: automations.map(publicAutomation),
   });

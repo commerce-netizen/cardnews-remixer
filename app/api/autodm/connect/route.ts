@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { appUrl } from "@/lib/autodm/config";
 import { autodmUser, makeState } from "@/lib/autodm/guard";
 import { authorizeUrl } from "@/lib/autodm/instagram";
+import { credsOf, getSettings } from "@/lib/autodm/settings";
 
 export const runtime = "nodejs";
 
@@ -13,7 +14,7 @@ export async function GET(req: Request) {
     return user;
   }
   try {
-    return NextResponse.redirect(authorizeUrl(`${appUrl(req)}/api/autodm/callback`, makeState(user.id)));
+    return NextResponse.redirect(authorizeUrl(credsOf(await getSettings()), `${appUrl(req)}/api/autodm/callback`, makeState(user.id)));
   } catch (e) {
     return NextResponse.redirect(new URL(`/autodm?error=${encodeURIComponent((e as Error).message)}`, req.url));
   }

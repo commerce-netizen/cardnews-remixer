@@ -2,15 +2,15 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, type MouseEvent } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 
 const TABS = [
   { href: "/", label: "사진 콘텐츠 만들기" },
   { href: "/hot", label: "인기 게시물" },
   { href: "/templates", label: "디자인 템플릿" },
-  // 자동 DM — NEXT_PUBLIC_ENABLE_AUTODM=1 일 때만 보인다 (문제 생기면 환경변수만 끄면 탭이 사라짐)
-  ...(process.env.NEXT_PUBLIC_ENABLE_AUTODM === "1" ? [{ href: "/autodm", label: "자동 DM" }] : []),
 ];
+// 자동 DM 탭 — 관리자 화면에서 켠 경우에만 보인다 (/api/autodm/visible)
+const AUTODM_TAB = { href: "/autodm", label: "자동 DM" };
 
 /** 화면이 이 값을 켜 두면(만들던 콘텐츠가 있을 때) 다른 탭으로 갈 때 한 번 묻는다 */
 export const DIRTY_ATTR = "data-unsaved";
@@ -21,6 +21,18 @@ export const DIRTY_ATTR = "data-unsaved";
  */
 export default function SiteNav() {
   const path = usePathname();
+  const [showAutodm, setShowAutodm] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    fetch("/api/autodm/visible")
+      .then((r) => (r.ok ? r.json() : { show: false }))
+      .then((d: { show?: boolean }) => alive && setShowAutodm(!!d.show))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     const header = document.querySelector<HTMLElement>(".site-header");
@@ -47,7 +59,7 @@ export default function SiteNav() {
 
   return (
     <nav className="tabs site-tabs" aria-label="메뉴">
-      {TABS.map((t) => {
+      {[...TABS, ...(showAutodm || path.startsWith("/autodm") ? [AUTODM_TAB] : [])].map((t) => {
         const on = t.href === "/" ? path === "/" : path.startsWith(t.href);
         return (
           <Link

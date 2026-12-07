@@ -1,6 +1,6 @@
 # 자동 DM (인스타 댓글 → 자동 DM)
 
-사진 생성기와 **완전히 분리된 폴더**에만 있는 기능. 문제가 생기면 `NEXT_PUBLIC_ENABLE_AUTODM` 만 지우면 탭·화면·웹훅이 전부 꺼진다.
+사진 생성기와 **완전히 분리된 폴더**에만 있는 기능. 켜기/끄기는 관리자 화면 `/autodm/settings` (꺼짐 / 관리자만 / 모든 회원). '끄기'면 탭·화면·웹훅이 전부 멈춘다. `autodm_settings` 표가 없으면 자동으로 꺼진 상태.
 
 | 위치 | 하는 일 |
 |---|---|
@@ -9,21 +9,14 @@
 | `app/api/webhooks/instagram` | 인스타 '새 댓글' 알림 받기 → 키워드 맞으면 답글 + DM |
 | `lib/autodm/*` | 인스타 API, 저장소, 매칭 엔진 |
 | `supabase/autodm.sql` | 새 표 3개(autodm_*) — 기존 표는 안 건드림 |
-| `components/SiteNav.tsx` | 기존 파일 중 유일한 수정: 플래그 켜면 '자동 DM' 탭 1개 추가 |
+| `components/SiteNav.tsx` | 기존 파일 중 유일한 수정: 켜져 있으면 '자동 DM' 탭 1개 추가 |
 
-## 켜는 순서 (1회)
+## 켜는 순서 (1회, Vercel 설정 변경 없음)
 
-1. **Supabase** SQL Editor에 `supabase/autodm.sql` 붙여 넣고 Run
+1. **Supabase** SQL Editor에 `supabase/autodm.sql` 붙여 넣고 Run (표 4개 + 설정 1줄, 처음엔 '관리자만')
 2. **Meta 개발자 앱** (developers.facebook.com → 앱 만들기 → 사용 사례 'Instagram에서 메시지 및 콘텐츠 관리')
-   - Instagram 로그인 설정 → 리디렉션 URL: `https://<사이트>/api/autodm/callback`
-   - 웹훅: 콜백 URL `https://<사이트>/api/webhooks/instagram`, 확인 토큰 = 아무 문자열(아래 env와 같게), 필드 **comments** 구독
-   - 권한: `instagram_business_basic`, `instagram_business_manage_comments`, `instagram_business_manage_messages`
-3. **Vercel 환경변수**
-   - `INSTAGRAM_APP_ID`, `INSTAGRAM_APP_SECRET` (Meta 앱 › Instagram 로그인의 앱 ID·시크릿)
-   - `INSTAGRAM_WEBHOOK_VERIFY_TOKEN` (2번에 적은 확인 토큰)
-   - `NEXT_PUBLIC_ENABLE_AUTODM=1`
-   - (선택) `AUTODM_APP_URL=https://<사이트>`
-4. 재배포
+   - `/autodm/settings` 화면의 리디렉션 URL·웹훅 URL·확인 토큰을 그대로 Meta 앱에 적기, 웹훅 필드 **comments** 구독
+3. `/autodm/settings` 에 Instagram 앱 ID·시크릿 저장 → 관리자 계정으로 시험 → '모든 회원'으로 열기
 
 **주의 — 수강생 전체가 쓰려면 Meta 앱 검수 필요:** 검수 전(개발 모드)에는 Meta 앱에 '테스터'로 추가한 인스타 계정만 연결된다.
 수강생 전원이 쓰려면 위 3개 권한 '고급 액세스' 앱 검수(+비즈니스 인증)를 통과해야 한다. 검수 영상은 연결 → 자동 DM 만들기 → 댓글 → DM 도착 흐름을 찍으면 된다.

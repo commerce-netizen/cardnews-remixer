@@ -54,3 +54,15 @@ begin
   end if;
 end $$;
 revoke all on function public.autodm_result(uuid, text) from public, anon, authenticated;
+
+-- 운영 설정 (한 줄) — 관리자 화면(/autodm/settings)에서 바꾼다
+-- mode: off = 전부 끔 / admin = 관리자만 시험 / all = 모든 회원
+create table if not exists public.autodm_settings (
+  id int primary key default 1 check (id = 1),
+  mode text not null default 'admin' check (mode in ('off', 'admin', 'all')),
+  app_id text,
+  app_secret_enc text,
+  updated_at timestamptz not null default now()
+);
+alter table public.autodm_settings enable row level security;
+insert into public.autodm_settings (id) values (1) on conflict (id) do nothing;

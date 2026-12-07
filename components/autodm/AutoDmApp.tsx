@@ -6,7 +6,7 @@ import { defaultConfig, type Account, type Automation } from "@/lib/autodm/types
 import AutomationEditor from "./AutomationEditor";
 
 type Item = Automation & { lastError: string | null; lastSentAt: string | null };
-type State = { ready: boolean; mock: boolean; accounts: Account[]; automations: Item[] };
+type State = { ready: boolean; mock: boolean; admin?: boolean; accounts: Account[]; automations: Item[] };
 type View = "list" | "account";
 
 const when = (iso: string) => {
@@ -103,6 +103,7 @@ export default function AutoDmApp() {
     <div>
       <h1>자동 DM</h1>
       <p className="lead">댓글을 남긴 사람에게 DM을 자동으로 보내 드려요.</p>
+      {st.admin && <a className="adm-admin-link" href="/autodm/settings">⚙️ 관리자 설정 (켜기/끄기 · 인스타 앱 정보)</a>}
 
       {toast && <div className="notice notice-info" role="status">{toast}</div>}
       {error && <div className="notice notice-error" role="alert">{error}</div>}
@@ -208,7 +209,7 @@ function ConnectCard({ ready }: { ready: boolean }) {
       {ready ? (
         <a className="btn btn-primary btn-huge" href="/api/autodm/connect">인스타그램 연결하기</a>
       ) : (
-        <div className="notice notice-error" style={{ margin: 0 }}>운영자가 아직 인스타그램 연결 설정을 마치지 않았어요. 잠시 뒤 다시 와 주세요.</div>
+        <div className="notice notice-error" style={{ margin: 0 }}>운영자가 아직 인스타그램 연결 설정을 마치지 않았어요.</div>
       )}
       <p className="small muted" style={{ margin: "12px 0 0" }}>비밀번호는 돈작가에 저장되지 않아요. 연결은 언제든 끊을 수 있어요.</p>
     </section>

@@ -1,33 +1,37 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
-import { requireMember } from "@/lib/members";
+import { isAdmin, requireMember } from "@/lib/members";
 import { UserFacingError } from "@/lib/errors";
 import { AUTH_ENABLED } from "@/lib/supabase/env";
 import { currentUser } from "@/lib/supabase/server";
-import { featureOn } from "./config";
+import { getSettings } from "./settings";
 
 /** 로그인한 회원만 (로컬 개발에서 로그인이 꺼져 있으면 'local' 사용자) */
-export async function autodmUser(): Promise<{ id: string; email?: string } | NextResponse> {
-  if (!featureOn()) return NextResponse.json({ error: "자동 DM 기능이 꺼져 있어요." }, { status: 404 });
+export async function autodmUser(): Promise<{ id: string; email?: string; admin: boolean } | NextResponse> {
+  const { mode } = await getSettings();
   if (!AUTH_ENABLED) {
     if (process.env.NODE_ENV === "production") return NextResponse.json({ error: "로그인 설정이 필요해요." }, { status: 500 });
-    return { id: "local" };
+    if (mode === "off") return NextResponse.json({ error: "자동 DM 기능이 꺼져 있어요." }, { status: 404 });
+    return { id: "local", admin: true };
   }
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "로그인이 필요해요." }, { status: 401 });
+  const admin = isAdmin(user);
+  // 꺼짐: 아무도 / 관리자만: 관리자만 / 모두: 회원 전체
+  if (mode === "off" || (mode === "admin" && !admin)) return NextResponse.json({ error: "자동 DM 기능이 아직 열리지 않았어요." }, { status: 404 });
   try {
     await requireMember(user);
   } catch (e) {
     if (e instanceof UserFacingError) return NextResponse.json({ error: e.message }, { status: 403 });
     throw e;
   }
-  return { id: user.id, email: user.email };
+  return { id: user.id, email: user.email, admin };
 }
 
 /* ── 인스타 연결 왕복 때 '누가 시작했는지' 서명 ── */
 
 function signKey(): string {
-  return process.env.KEY_ENCRYPTION_SECRET || process.env.INSTAGRAM_APP_SECRET || "dev-only-secret";
+  return process.env.KEY_ENCRYPTION_SECRET || "dev-only-secret";
 }
 
 export function makeState(userId: string): string {
@@ -53,8 +57,7 @@ export function readState(state: string | null): string | null {
 }
 
 /** 웹훅이 진짜 Meta에서 왔는지 (X-Hub-Signature-256 = 앱 시크릿으로 만든 HMAC) */
-export function validSignature(raw: string, header: string | null): boolean {
-  const secret = process.env.INSTAGRAM_APP_SECRET;
+export function validSignature(raw: string, header: string | null, secret: string): boolean {
   if (!secret) return process.env.AUTODM_MOCK === "1";
   if (!header?.startsWith("sha256=")) return false;
   const want = createHmac("sha256", secret).update(raw).digest();

@@ -2,25 +2,14 @@ import { z } from "zod";
 import { LIMITS, defaultConfig, type AutomationConfig } from "./types";
 
 /**
- * 자동 DM 서버 설정 (환경변수).
- * - INSTAGRAM_APP_ID / INSTAGRAM_APP_SECRET : Meta 개발자 앱의 'Instagram 로그인' 앱 ID·시크릿
- * - INSTAGRAM_WEBHOOK_VERIFY_TOKEN          : 웹훅 등록할 때 Meta 화면에 똑같이 적는 아무 문자열
- * - AUTODM_APP_URL (선택)                    : 이 사이트 주소 (없으면 요청 주소로)
- * - NEXT_PUBLIC_ENABLE_AUTODM=1             : 맨 위 '자동 DM' 탭 보이기 (없거나 0이면 기능 전체 꺼짐)
- * - AUTODM_MOCK=1 (개발용)                    : 인스타 없이 가짜 계정·가짜 발송으로 화면 확인
+ * 자동 DM 공통 설정. 켜기/끄기·인스타 앱 정보는 관리자 화면에서 (lib/autodm/settings.ts).
+ * - AUTODM_APP_URL (선택) : 이 사이트 주소 (없으면 요청 주소로)
+ * - AUTODM_MOCK=1 (개발용) : 인스타 없이 가짜 계정·가짜 발송으로 화면 확인
  */
 export const GRAPH_VERSION = process.env.INSTAGRAM_GRAPH_VERSION || "v23.0";
 export const GRAPH = `https://graph.instagram.com/${GRAPH_VERSION}`;
 
 export const MOCK = process.env.AUTODM_MOCK === "1";
-
-export function appCreds(): { id: string; secret: string } | null {
-  const id = process.env.INSTAGRAM_APP_ID;
-  const secret = process.env.INSTAGRAM_APP_SECRET;
-  return id && secret ? { id, secret } : null;
-}
-
-export const featureOn = () => process.env.NEXT_PUBLIC_ENABLE_AUTODM === "1" || MOCK;
 
 export function appUrl(req?: Request): string {
   const env = process.env.AUTODM_APP_URL?.replace(/\/+$/, "");

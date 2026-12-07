@@ -3,6 +3,7 @@ import { appUrl } from "@/lib/autodm/config";
 import { autodmUser, readState } from "@/lib/autodm/guard";
 import { exchangeCode, getProfile, subscribeWebhooks } from "@/lib/autodm/instagram";
 import { saveAccount } from "@/lib/autodm/store";
+import { credsOf, getSettings } from "@/lib/autodm/settings";
 
 export const runtime = "nodejs";
 
@@ -20,7 +21,7 @@ export async function GET(req: Request) {
   if (!code) return back(`error=${encodeURIComponent("인스타그램에서 연결 정보를 받지 못했어요.")}`);
 
   try {
-    const t = await exchangeCode(code, `${appUrl(req)}/api/autodm/callback`);
+    const t = await exchangeCode(credsOf(await getSettings()), code, `${appUrl(req)}/api/autodm/callback`);
     const p = await getProfile(t.token);
     if (p.accountType && !["BUSINESS", "MEDIA_CREATOR", "CREATOR"].includes(p.accountType)) {
       return back(`error=${encodeURIComponent("프로페셔널 계정(비즈니스·크리에이터)만 연결할 수 있어요. 인스타 설정에서 계정 유형을 바꿔 주세요.")}`);
