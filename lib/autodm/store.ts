@@ -122,6 +122,12 @@ export async function setAccountStatus(id: string, status: Account["status"]): P
   must(await supabaseAdmin().from("autodm_accounts").update({ status, updated_at: new Date().toISOString() }).eq("id", id));
 }
 
+/** 연결 끊기: 상태를 바꾸고 저장해 둔 인스타그램 토큰을 지운다 (개인정보처리방침과 같게) */
+export async function disconnectAccount(id: string): Promise<void> {
+  if (DEV) return devEdit((db) => db.accounts.forEach((a) => { if (a.id === id) { a.status = "disconnected"; a.tokenEnc = ""; } }));
+  must(await supabaseAdmin().from("autodm_accounts").update({ status: "disconnected", token_enc: "", updated_at: new Date().toISOString() }).eq("id", id));
+}
+
 /** 쓸 수 있는 토큰 (통합 로그인 구성에서 만료 '없음'이면 계속 쓴다. 만료됐으면 '다시 연결 필요'로 표시) */
 export async function accountToken(a: AccountRow): Promise<string> {
   if (a.tokenExpiresAt && new Date(a.tokenExpiresAt).getTime() <= Date.now()) await setAccountStatus(a.id, "expired");
