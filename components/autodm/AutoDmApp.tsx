@@ -103,7 +103,7 @@ export default function AutoDmApp() {
     <div>
       <h1>자동 DM</h1>
       <p className="lead">댓글을 남긴 사람에게 DM을 자동으로 보내 드려요.</p>
-      {st.admin && <a className="adm-admin-link" href="/autodm/settings">⚙️ 관리자 설정 (켜기/끄기 · 인스타 앱 정보)</a>}
+      {st.admin && <a className="adm-admin-link" href="/autodm/settings">⚙️ 관리자 설정 (인스타 앱 정보)</a>}
 
       {toast && <div className="notice notice-info" role="status">{toast}</div>}
       {error && <div className="notice notice-error" role="alert">{error}</div>}
