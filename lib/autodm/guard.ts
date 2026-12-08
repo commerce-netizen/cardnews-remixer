@@ -6,6 +6,10 @@ import { AUTH_ENABLED } from "@/lib/supabase/env";
 import { currentUser } from "@/lib/supabase/server";
 import { getSettings } from "./settings";
 
+/** Meta 앱 검수자용 시험 계정: '관리자만' 단계에서도 자동 DM을 써 볼 수 있다 (관리자 설정은 못 봄) */
+export const REVIEWER_EMAILS = ["meta-review@donjakga.kr"];
+export const isReviewer = (email?: string | null) => !!email && REVIEWER_EMAILS.includes(email.toLowerCase());
+
 /** 로그인한 회원만 (로컬 개발에서 로그인이 꺼져 있으면 'local' 사용자) */
 export async function autodmUser(): Promise<{ id: string; email?: string; admin: boolean } | NextResponse> {
   const { mode } = await getSettings();
@@ -18,7 +22,7 @@ export async function autodmUser(): Promise<{ id: string; email?: string; admin:
   if (!user) return NextResponse.json({ error: "로그인이 필요해요." }, { status: 401 });
   const admin = isAdmin(user);
   // 꺼짐: 아무도 / 관리자만: 관리자만 / 모두: 회원 전체
-  if (mode === "off" || (mode === "admin" && !admin)) return NextResponse.json({ error: "자동 DM 기능이 아직 열리지 않았어요." }, { status: 404 });
+  if (mode === "off" || (mode === "admin" && !admin && !isReviewer(user.email))) return NextResponse.json({ error: "자동 DM 기능이 아직 열리지 않았어요." }, { status: 404 });
   try {
     await requireMember(user);
   } catch (e) {
