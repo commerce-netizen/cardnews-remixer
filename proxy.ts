@@ -13,7 +13,8 @@ export async function proxy(request: NextRequest) {
   // 로그인하고 돌아올 때 Supabase가 허용 주소 목록에 없다며 첫 화면(?code=…)으로 보내는 경우가 있다 →
   // 어느 화면으로 오든 code가 있으면 로그인 마무리(/auth/callback)로 넘긴다
   const code = request.nextUrl.searchParams.get("code");
-  if (code && request.nextUrl.pathname !== "/auth/callback") {
+  // /api/ 주소(예: 인스타그램 연결 콜백 /api/autodm/callback)의 code는 Supabase 것이 아니므로 건드리지 않는다
+  if (code && request.nextUrl.pathname !== "/auth/callback" && !request.nextUrl.pathname.startsWith("/api/")) {
     const to = request.nextUrl.clone();
     to.pathname = "/auth/callback";
     to.search = "";
