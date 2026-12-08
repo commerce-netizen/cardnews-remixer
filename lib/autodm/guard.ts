@@ -7,7 +7,7 @@ import { currentUser } from "@/lib/supabase/server";
 import { getSettings } from "./settings";
 
 /** Meta 앱 검수자용 시험 계정: '관리자만' 단계에서도 자동 DM을 써 볼 수 있다 (관리자 설정은 못 봄) */
-export const REVIEWER_EMAILS = ["meta-review@donjakga.kr"];
+export const REVIEWER_EMAILS = ["happyyeop020417@naver.com"];
 export const isReviewer = (email?: string | null) => !!email && REVIEWER_EMAILS.includes(email.toLowerCase());
 
 /** 로그인한 회원만 (로컬 개발에서 로그인이 꺼져 있으면 'local' 사용자) */
