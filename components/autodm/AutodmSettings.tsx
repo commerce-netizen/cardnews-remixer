@@ -20,7 +20,7 @@ function Copy({ label, value }: { label: string; value: string }) {
   );
 }
 
-/** 관리자: 자동 DM 켜기/끄기 + Meta(인스타) 앱 연결 정보 */
+/** 관리자: Meta(인스타) 앱 연결 정보 (자동 DM은 항상 모든 회원에게 노출) */
 export default function AutodmSettings() {
   const [s, setS] = useState<S | null>(null);
   const [appId, setAppId] = useState("");
@@ -67,21 +67,9 @@ export default function AutodmSettings() {
     <div>
       <div className="topbar"><Link className="btn btn-secondary btn-back" href="/autodm">← 자동 DM</Link></div>
       <h1>자동 DM 관리자 설정</h1>
-      <p className="lead">켜고 끄기와 인스타그램 연결 정보를 관리해요. 관리자만 볼 수 있어요.</p>
+      <p className="lead">인스타그램 연결 정보를 관리해요. 자동 DM은 모든 회원에게 항상 보여요. 관리자만 볼 수 있는 화면이에요.</p>
       {msg && <div className="notice notice-info" role="status">{msg}</div>}
       {error && <div className="notice notice-error" role="alert">{error}</div>}
-
-      <section className="card">
-        <h2>누가 쓸 수 있나요?</h2>
-        <div className="seg seg-big" role="radiogroup">
-          {([["off", "끄기"], ["admin", "관리자만 (시험)"], ["all", "모든 회원"]] as const).map(([v, label]) => (
-            <button key={v} type="button" role="radio" aria-checked={s.mode === v} className={s.mode === v ? "on" : ""} disabled={busy} onClick={() => save({ mode: v }, v === "off" ? "자동 DM을 껐어요. 탭이 사라지고 발송도 멈춰요." : v === "admin" ? "관리자만 쓸 수 있게 바꿨어요." : "모든 회원이 쓸 수 있게 열었어요.")}>
-              {label}
-            </button>
-          ))}
-        </div>
-        <p className="small muted" style={{ margin: 0 }}>문제가 생기면 &apos;끄기&apos; — 탭이 사라지고 자동 발송도 바로 멈춰요. 사진 생성기에는 영향 없어요.</p>
-      </section>
 
       <section className="card stack">
         <h2 style={{ margin: 0 }}>Meta(인스타그램) 앱 연결 정보</h2>
