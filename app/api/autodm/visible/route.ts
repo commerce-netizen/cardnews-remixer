@@ -3,6 +3,7 @@ import { isAdmin } from "@/lib/members";
 import { AUTH_ENABLED } from "@/lib/supabase/env";
 import { currentUser } from "@/lib/supabase/server";
 import { getSettings } from "@/lib/autodm/settings";
+import { isReviewer } from "@/lib/autodm/guard";
 
 export const runtime = "nodejs";
 
@@ -12,5 +13,5 @@ export async function GET() {
   if (mode === "all") return NextResponse.json({ show: true });
   if (mode === "off") return NextResponse.json({ show: false });
   const user = AUTH_ENABLED ? await currentUser() : null;
-  return NextResponse.json({ show: !AUTH_ENABLED || isAdmin(user) });
+  return NextResponse.json({ show: !AUTH_ENABLED || isAdmin(user) || isReviewer(user?.email) });
 }
