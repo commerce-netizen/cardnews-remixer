@@ -26,6 +26,8 @@ export async function GET() {
     email: user.email,
     member,
     isAdmin: admin,
+    // 이메일로 가입한 계정만 비밀번호가 있다 (구글·카카오는 없음)
+    hasPassword: ((user.app_metadata?.providers as string[] | undefined) ?? [user.app_metadata?.provider as string]).includes("email"),
     serverKey,
     hasKey: !!data || serverKey,
     last4: data?.key_last4 ?? null,
