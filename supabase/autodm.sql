@@ -62,7 +62,9 @@ create table if not exists public.autodm_settings (
   mode text not null default 'admin' check (mode in ('off', 'admin', 'all')),
   app_id text,
   app_secret_enc text,
+  config_id text,
   updated_at timestamptz not null default now()
 );
 alter table public.autodm_settings enable row level security;
+alter table public.autodm_settings add column if not exists config_id text; -- 통합 로그인 구성 ID
 insert into public.autodm_settings (id) values (1) on conflict (id) do nothing;

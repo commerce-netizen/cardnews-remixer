@@ -204,7 +204,7 @@ function ConnectCard({ ready }: { ready: boolean }) {
       <ol className="adm-steps">
         <li><b>프로페셔널 계정</b>이어야 해요 — 인스타 앱 › 설정 › 계정 유형 및 도구 › <b>프로페셔널 계정으로 전환</b> (무료)</li>
         <li>인스타 앱 › 설정 › 메시지 및 스토리 답장 › 메시지 요청 › 연결된 도구 › <b>&apos;메시지 액세스 허용&apos; 켜기</b></li>
-        <li>아래 버튼 → 인스타그램 로그인 → <b>모든 권한 허용</b></li>
+        <li>아래 버튼 → 인스타그램(또는 페이스북)으로 로그인 → 연결할 <b>인스타 계정 선택</b> → 모든 권한 허용</li>
       </ol>
       {ready ? (
         <a className="btn btn-primary btn-huge" href="/api/autodm/connect">인스타그램 연결하기</a>

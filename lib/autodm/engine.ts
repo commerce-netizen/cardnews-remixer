@@ -47,7 +47,7 @@ type CommentValue = { id: string; text?: string; from?: { id: string; username?:
 export type WebhookBody = { object?: string; entry?: { id: string; changes?: { field: string; value: CommentValue }[] }[] };
 
 export async function handleWebhook(body: WebhookBody): Promise<void> {
-  if (body.object !== "instagram" || !Array.isArray(body.entry)) return;
+  if (!Array.isArray(body.entry)) return;
   for (const entry of body.entry) {
     for (const ch of entry.changes ?? []) {
       if (ch.field === "comments" && ch.value) await onComment(entry.id, ch.value).catch((e) => console.error("[autodm] comment", e));

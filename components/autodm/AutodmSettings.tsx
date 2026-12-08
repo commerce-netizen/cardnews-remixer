@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-type S = { mode: "off" | "admin" | "all"; appId: string; hasSecret: boolean; secretLast4: string; verifyToken: string; redirectUrl: string; webhookUrl: string };
+type S = { mode: "off" | "admin" | "all"; appId: string; configId: string; hasSecret: boolean; secretLast4: string; verifyToken: string; redirectUrl: string; webhookUrl: string };
 
 function Copy({ label, value }: { label: string; value: string }) {
   const [done, setDone] = useState(false);
@@ -25,6 +25,7 @@ export default function AutodmSettings() {
   const [s, setS] = useState<S | null>(null);
   const [appId, setAppId] = useState("");
   const [secret, setSecret] = useState("");
+  const [configId, setConfigId] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -35,12 +36,13 @@ export default function AutodmSettings() {
     if (!res.ok) return setError(d.error || "불러오지 못했어요.");
     setS(d);
     setAppId(d.appId ?? "");
+    setConfigId(d.configId ?? "");
   };
   useEffect(() => {
     void load();
   }, []);
 
-  const save = async (patch: Partial<{ mode: S["mode"]; appId: string; appSecret: string }>, ok: string) => {
+  const save = async (patch: Partial<{ mode: S["mode"]; appId: string; appSecret: string; configId: string }>, ok: string) => {
     setBusy(true);
     setError(null);
     setMsg(null);
@@ -84,14 +86,18 @@ export default function AutodmSettings() {
       <section className="card stack">
         <h2 style={{ margin: 0 }}>Meta(인스타그램) 앱 연결 정보</h2>
         <div>
-          <label className="field-label" htmlFor="adm-appid">Instagram 앱 ID</label>
+          <label className="field-label" htmlFor="adm-appid">Meta 앱 ID (앱 설정 › 기본 설정)</label>
           <input id="adm-appid" type="text" inputMode="numeric" value={appId} onChange={(e) => setAppId(e.target.value)} placeholder="숫자" />
         </div>
         <div>
-          <label className="field-label" htmlFor="adm-secret">Instagram 앱 시크릿 {s.hasSecret && <span className="muted">(저장됨 ····{s.secretLast4} — 바꿀 때만 입력)</span>}</label>
+          <label className="field-label" htmlFor="adm-secret">Meta 앱 시크릿 {s.hasSecret && <span className="muted">(저장됨 ····{s.secretLast4} — 바꿀 때만 입력)</span>}</label>
           <input id="adm-secret" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder={s.hasSecret ? "바꿀 때만 넣으세요" : "시크릿 붙여 넣기"} />
         </div>
-        <button type="button" className="btn btn-primary" disabled={busy || (!secret && appId === s.appId)} onClick={() => save({ appId, ...(secret ? { appSecret: secret } : {}) }, "저장했어요. 이제 회원이 인스타그램을 연결할 수 있어요.")}>
+        <div>
+          <label className="field-label" htmlFor="adm-config">통합 로그인 구성 ID (Configuration ID)</label>
+          <input id="adm-config" type="text" inputMode="numeric" value={configId} onChange={(e) => setConfigId(e.target.value)} placeholder="숫자" />
+        </div>
+        <button type="button" className="btn btn-primary" disabled={busy || (!secret && appId === s.appId && configId === s.configId)} onClick={() => save({ appId, configId, ...(secret ? { appSecret: secret } : {}) }, "저장했어요. 이제 회원이 인스타그램을 연결할 수 있어요.")}>
           저장하기
         </button>
         <p className="small muted" style={{ margin: 0 }}>시크릿은 암호화해서 보관하고 화면에는 끝 4자리만 보여요.</p>
@@ -99,7 +105,7 @@ export default function AutodmSettings() {
 
       <section className="card stack">
         <h2 style={{ margin: 0 }}>Meta 앱에 적을 값</h2>
-        <Copy label="리디렉션 URL (Instagram 로그인 › 비즈니스 로그인 설정)" value={s.redirectUrl} />
+        <Copy label="리디렉션 URL (유효한 OAuth 리디렉션 URI)" value={s.redirectUrl} />
         <Copy label="웹훅 콜백 URL" value={s.webhookUrl} />
         <Copy label="웹훅 확인 토큰" value={s.verifyToken} />
       </section>
