@@ -11,6 +11,7 @@ type KeyState = {
   email?: string;
   member?: "active" | "blocked" | "none";
   isAdmin?: boolean;
+  hasPassword?: boolean;
   serverKey?: boolean;
   hasKey?: boolean;
   last4?: string | null;
@@ -115,6 +116,7 @@ export default function MyPage() {
           <b>{st.isAdmin ? "관리자" : st.member === "active" ? "이용 중" : st.member === "blocked" ? "이용 중지" : "시크릿 코드 필요"}</b>
         </div>
         {st.isAdmin && <Link className="btn btn-primary" href="/admin">🔐 관리자 모드</Link>}
+        {st.hasPassword && <Link className="btn btn-secondary" href="/mypage/password">🔑 비밀번호 바꾸기</Link>}
         <button className="btn btn-secondary" onClick={logout}>로그아웃</button>
       </section>
 
