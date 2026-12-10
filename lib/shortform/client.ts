@@ -2,13 +2,14 @@
 
 /**
  * 숏폼 영상 — 브라우저에서 하는 일
- *  - 원본 영상에서 장면 캡처 (대본용 작은 사진 + 힉스필드 편집용 큰 사진)
- *  - 자막 그리기 (상단 제목 · 장면 자막 · [광고] · 마지막 댓글 안내)
+ *  - 원본 영상에서 장면 캡처 (대본·글자 위치 찾기용)
+ *  - 원본 글자 가리기 (블러) + 새 자막 그리기 (상단 제목 · 장면 자막 · [광고] · 마지막 댓글 안내)
  *  - 자막 얹은 영상 녹화 (캔버스 + 원본 소리 → mp4, 안 되는 브라우저는 webm)
  */
 
 export type Sub = { start: number; end: number; text: string };
-export type Overlay = { hook: string[]; subtitles: Sub[]; cta: string; ad: boolean };
+export type Box = { x: number; y: number; w: number; h: number; kind?: string };
+export type Overlay = { hook: string[]; subtitles: Sub[]; cta: string; ad: boolean; boxes: Box[] };
 
 export const W = 1080;
 export const H = 1920;
@@ -54,7 +55,7 @@ function grab(v: HTMLVideoElement, maxW: number, q: number): string {
   return c.toDataURL("image/jpeg", q);
 }
 
-export type Frame = { t: number; small: string; big: string };
+export type Frame = { t: number; small: string };
 
 /** 장면 n장 — 고르게 나눠서 캡처 */
 export async function captureFrames(v: HTMLVideoElement, n = 8, upTo = v.duration): Promise<Frame[]> {
@@ -63,7 +64,7 @@ export async function captureFrames(v: HTMLVideoElement, n = 8, upTo = v.duratio
   for (let i = 0; i < n; i++) {
     const t = ((i + 0.5) * d) / n;
     await seek(v, t);
-    out.push({ t, small: grab(v, 480, 0.7), big: grab(v, 1080, 0.9) });
+    out.push({ t, small: grab(v, 512, 0.75) });
   }
   return out;
 }
@@ -103,7 +104,7 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, maxW: number): string
 }
 
 /** t 초일 때 화면 위에 얹을 자막만 그린다 (투명 배경) */
-export function drawOverlay(ctx: CanvasRenderingContext2D, o: Overlay, t: number, duration: number) {
+export function drawOverlay(ctx: CanvasRenderingContext2D, o: Overlay, t: number, duration: number, subY = H * 0.64) {
   ctx.clearRect(0, 0, W, H);
   // 상단 제목 (내내)
   o.hook.forEach((line, i) => strokeText(ctx, line, W / 2, 250 + i * 86, 66, i === 1 ? "#FFE14D" : "#fff", 12));
@@ -120,7 +121,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, o: Overlay, t: number
     const size = 60;
     ctx.font = `800 ${size}px ${fontFamily()}`;
     const tw = ctx.measureText(o.cta).width;
-    const y = H * 0.64;
+    const y = subY;
     ctx.fillStyle = "#D6FF3A";
     const pad = 30;
     ctx.beginPath();
@@ -136,16 +137,96 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, o: Overlay, t: number
   if (s) {
     ctx.font = `800 56px ${fontFamily()}`;
     const lines = wrap(ctx, s.text, W - 160);
-    lines.forEach((l, i) => strokeText(ctx, l, W / 2, H * 0.64 + (i - (lines.length - 1) / 2) * 72, 56, "#fff", 10));
+    lines.forEach((l, i) => strokeText(ctx, l, W / 2, subY + (i - (lines.length - 1) / 2) * 72, 56, "#fff", 10));
   }
 }
 
-/** 영상 원본 비율 그대로 1080×1920 에 꽉 채워 그리기 */
-function drawCover(ctx: CanvasRenderingContext2D, v: HTMLVideoElement) {
-  const s = Math.max(W / v.videoWidth, H / v.videoHeight);
-  const w = v.videoWidth * s;
-  const h = v.videoHeight * s;
-  ctx.drawImage(v, (W - w) / 2, (H - h) / 2, w, h);
+/** 영상을 1080×1920 에 꽉 채울 때의 위치 */
+function coverRect(v: HTMLVideoElement) {
+  const sc = Math.max(W / v.videoWidth, H / v.videoHeight);
+  const w = v.videoWidth * sc;
+  const h = v.videoHeight * sc;
+  return { x: (W - w) / 2, y: (H - h) / 2, w, h };
+}
+
+let work: HTMLCanvasElement | null = null;
+let tiny: HTMLCanvasElement | null = null;
+
+/**
+ * 원본 글자 지우기 — 글자 영역 안쪽 픽셀은 아예 안 쓰고,
+ * 바로 위·아래 배경 띠를 늘려 채운 뒤 세로로 부드럽게 이어 준다 (글자 흔적이 안 남음).
+ */
+function eraseBoxes(ctx: CanvasRenderingContext2D, v: HTMLVideoElement, boxes: Box[]) {
+  if (!boxes.length) return;
+  const r = coverRect(v);
+  work ??= document.createElement("canvas");
+  tiny ??= document.createElement("canvas");
+  const wctx = work.getContext("2d")!;
+  const tctx = tiny.getContext("2d")!;
+  for (const b of boxes) {
+    const x = Math.max(0, Math.round(r.x + b.x * r.w));
+    const y = Math.max(0, Math.round(r.y + b.y * r.h));
+    const w = Math.min(W - x, Math.round(b.w * r.w));
+    const h = Math.min(H - y, Math.round(b.h * r.h));
+    if (w < 4 || h < 4) continue;
+    const strip = Math.max(4, Math.round(Math.min(40, h * 0.15)));
+    const hasTop = y - strip >= 0;
+    const hasBottom = y + h + strip <= H;
+    work.width = w;
+    work.height = h;
+    if (hasTop && hasBottom) {
+      wctx.drawImage(ctx.canvas, x, y - strip, w, strip, 0, 0, w, Math.ceil(h / 2));
+      wctx.drawImage(ctx.canvas, x, y + h, w, strip, 0, Math.floor(h / 2), w, Math.ceil(h / 2));
+    } else if (hasTop) {
+      wctx.drawImage(ctx.canvas, x, y - strip, w, strip, 0, 0, w, h);
+    } else if (hasBottom) {
+      wctx.drawImage(ctx.canvas, x, y + h, w, strip, 0, 0, w, h);
+    } else {
+      wctx.drawImage(ctx.canvas, x, y, w, h, 0, 0, w, h);
+    }
+    // 아주 작게 줄였다 키우기 → 가로는 배경 색 흐름 유지, 세로는 위→아래 자연스럽게
+    const tw = Math.max(2, Math.round(w / 24));
+    const th = hasTop && hasBottom ? 3 : 2;
+    tiny.width = tw;
+    tiny.height = th;
+    tctx.imageSmoothingEnabled = true;
+    tctx.imageSmoothingQuality = "high";
+    tctx.drawImage(work, 0, 0, w, h, 0, 0, tw, th);
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, Math.min(18, h / 4));
+    ctx.clip();
+    ctx.drawImage(tiny, 0, 0, tw, th, x, y, w, h);
+    ctx.restore();
+  }
+}
+
+/** 새 장면 자막 높이 — 원본 자막이 있던 자리(화면 아래쪽 절반)에 얹어 그 자리를 덮는다 */
+export function subtitleY(v: HTMLVideoElement | null, boxes: Box[]): number {
+  const sub = boxes.filter((b) => b.kind === "subtitle" && b.y + b.h / 2 > 0.45).sort((a, b) => b.w * b.h - a.w * a.h)[0];
+  if (!sub || !v?.videoWidth) return H * 0.64;
+  const r = coverRect(v);
+  return Math.min(H * 0.84, Math.max(H * 0.5, r.y + (sub.y + sub.h / 2) * r.h));
+}
+
+/** 한 장면 완성본 그리기: 원본 → 글자 가리기 → 새 자막 */
+export function drawComposite(ctx: CanvasRenderingContext2D, layer: HTMLCanvasElement, v: HTMLVideoElement, o: Overlay) {
+  const r = coverRect(v);
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, W, H);
+  ctx.drawImage(v, r.x, r.y, r.w, r.h);
+  eraseBoxes(ctx, v, o.boxes);
+  drawOverlay(layer.getContext("2d")!, o, v.currentTime, v.duration || 0, subtitleY(v, o.boxes));
+  ctx.drawImage(layer, 0, 0);
+}
+
+export function makeLayer(): HTMLCanvasElement {
+  const c = document.createElement("canvas");
+  c.width = W;
+  c.height = H;
+  return c;
 }
 
 function pickMime(): { mime: string; ext: string } {
@@ -169,10 +250,7 @@ export async function renderWithOverlay(src: string, o: Overlay, onProgress: (f:
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext("2d")!;
-  const layer = document.createElement("canvas");
-  layer.width = W;
-  layer.height = H;
-  const lctx = layer.getContext("2d")!;
+  const layer = makeLayer();
 
   const stream = canvas.captureStream(30);
   const ac = new AudioContext();
@@ -186,9 +264,7 @@ export async function renderWithOverlay(src: string, o: Overlay, onProgress: (f:
   const stopped = new Promise<void>((r) => (rec.onstop = () => r()));
 
   const draw = () => {
-    drawCover(ctx, v);
-    drawOverlay(lctx, o, v.currentTime, v.duration);
-    ctx.drawImage(layer, 0, 0);
+    drawComposite(ctx, layer, v, o);
     onProgress(Math.min(1, v.currentTime / (v.duration || 1)));
   };
   draw();
@@ -208,28 +284,6 @@ export async function renderWithOverlay(src: string, o: Overlay, onProgress: (f:
   await stopped;
   await ac.close();
   return { blob: new Blob(chunks, { type: mime.split(";")[0] }), ext };
-}
-
-/** 힉스필드 요청이 끝날 때까지 기다리기 */
-export async function poll(
-  id: string,
-  opts: { every?: number; maxMs?: number; onTick?: (status: string) => void; signal?: AbortSignal } = {},
-): Promise<{ url: string; urls: string[] }> {
-  const every = opts.every ?? 4000;
-  const end = Date.now() + (opts.maxMs ?? 20 * 60_000);
-  while (Date.now() < end) {
-    if (opts.signal?.aborted) throw new Error("취소했어요.");
-    const res = await fetch(`/api/shortform/status?id=${encodeURIComponent(id)}`);
-    const j = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(j.error || "진행 상태를 확인하지 못했어요.");
-    opts.onTick?.(j.status);
-    if (j.status === "completed" && j.url) return { url: j.url, urls: j.urls ?? [j.url] };
-    if (j.status === "failed") throw new Error("힉스필드에서 만들지 못했어요. 다시 눌러 주세요." + (j.error ? ` (${j.error})` : ""));
-    if (j.status === "nsfw") throw new Error("힉스필드가 안전 기준 때문에 만들지 않았어요. 다른 릴스로 시도해 주세요.");
-    if (j.status === "canceled") throw new Error("요청이 취소됐어요.");
-    await new Promise((r) => setTimeout(r, every));
-  }
-  throw new Error("너무 오래 걸려요. 잠시 뒤 '이어서 보기'로 다시 확인해 주세요.");
 }
 
 export async function postJson<T>(url: string, body: unknown): Promise<T> {
