@@ -1,19 +1,21 @@
 "use client";
 
+import { detectText, type Sample, type TextBox } from "./detect";
+
 /**
  * 숏폼 영상 — 브라우저에서 하는 일
- *  - 원본 영상에서 장면 캡처 (대본·글자 위치 찾기용)
- *  - 원본 글자 가리기 (블러) + 새 자막 그리기 (상단 제목 · 장면 자막 · [광고] · 마지막 댓글 안내)
+ *  - 원본 영상 분석: 원본 자막·제목이 "어디에, 언제" 있었는지 + 워터마크·[광고] 같은 고정 표시 (픽셀 분석, AI 안 씀)
+ *  - 원본 자막 자리 위에 배경 있는 새 한국어 자막을 덮어 얹고, 작은 고정 표시는 지운다
  *  - 자막 얹은 영상 녹화 (캔버스 + 원본 소리 → mp4, 안 되는 브라우저는 webm)
  */
 
 export type Sub = { start: number; end: number; text: string };
-export type Box = { x: number; y: number; w: number; h: number; kind?: string };
+export type Box = TextBox;
 export type Overlay = { hook: string[]; subtitles: Sub[]; cta: string; ad: boolean; boxes: Box[] };
 
 export const W = 1080;
 export const H = 1920;
-const CTA_SECONDS = 2.5;
+export const CTA_SECONDS = 2.5;
 
 export function loadVideo(src: string): Promise<HTMLVideoElement> {
   return new Promise((resolve, reject) => {
@@ -35,61 +37,96 @@ export function loadVideo(src: string): Promise<HTMLVideoElement> {
   });
 }
 
+/** 원하는 시점으로 옮기고, 그 장면이 실제로 그려질 때까지 기다린다 (seeked 직후엔 이전 장면이 남아 있을 수 있음) */
 function seek(v: HTMLVideoElement, t: number): Promise<void> {
   return new Promise((resolve) => {
-    const done = () => {
-      v.removeEventListener("seeked", done);
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
       resolve();
     };
-    v.addEventListener("seeked", done);
+    const timer = setTimeout(finish, 1500);
+    const onSeeked = () => {
+      v.removeEventListener("seeked", onSeeked);
+      if ("requestVideoFrameCallback" in v) {
+        v.requestVideoFrameCallback(() => finish());
+        // 일부 브라우저는 멈춘 영상에서 콜백이 늦게 와서, 두 프레임 뒤엔 그냥 진행
+        requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(finish, 60)));
+      } else setTimeout(finish, 80);
+    };
+    v.addEventListener("seeked", onSeeked);
     v.currentTime = Math.min(Math.max(0, t), Math.max(0, v.duration - 0.05));
   });
 }
 
-function grab(v: HTMLVideoElement, maxW: number, q: number): string {
+function grab(v: HTMLVideoElement, maxW: number, q: number, boxes: Box[] = []): string {
   const scale = Math.min(1, maxW / v.videoWidth);
   const c = document.createElement("canvas");
   c.width = Math.round(v.videoWidth * scale);
   c.height = Math.round(v.videoHeight * scale);
-  c.getContext("2d")!.drawImage(v, 0, 0, c.width, c.height);
+  const ctx = c.getContext("2d")!;
+  ctx.drawImage(v, 0, 0, c.width, c.height);
+  // 원본 자막 자리에 빨간 테두리 + 번호 (AI가 '이 자리 글'을 읽고 각색하게)
+  boxes.forEach((b, i) => {
+    ctx.strokeStyle = "#ff2a2a";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(b.x * c.width, b.y * c.height, b.w * c.width, b.h * c.height);
+    ctx.fillStyle = "#ff2a2a";
+    ctx.font = "bold 20px sans-serif";
+    ctx.fillText(String(i + 1), b.x * c.width + 4, b.y * c.height - 4);
+  });
   return c.toDataURL("image/jpeg", q);
 }
 
 export type Frame = { t: number; small: string };
 
-/** 장면 n장 — 고르게 나눠서 캡처 */
-export async function captureFrames(v: HTMLVideoElement, n = 8, upTo = v.duration): Promise<Frame[]> {
-  const out: Frame[] = [];
-  const d = upTo || v.duration || 10;
+/**
+ * 원본 영상 분석 — 초당 몇 장씩 작게 훑어서 글자 자리를 찾고, AI용 장면 사진도 만든다
+ */
+export async function analyzeVideo(v: HTMLVideoElement, onProgress?: (f: number) => void): Promise<{ boxes: Box[]; frames: Frame[] }> {
+  const d = v.duration || 10;
+  const fps = d <= 20 ? 4 : d <= 45 ? 3 : 2;
+  const n = Math.max(8, Math.round(d * fps));
+  const sw = 192;
+  const sh = Math.round((sw * v.videoHeight) / v.videoWidth);
+  const c = document.createElement("canvas");
+  c.width = sw;
+  c.height = sh;
+  const ctx = c.getContext("2d", { willReadFrequently: true })!;
+  const samples: Sample[] = [];
   for (let i = 0; i < n; i++) {
     const t = ((i + 0.5) * d) / n;
     await seek(v, t);
-    out.push({ t, small: grab(v, 512, 0.75) });
+    ctx.drawImage(v, 0, 0, sw, sh);
+    samples.push({ t, w: sw, h: sh, data: ctx.getImageData(0, 0, sw, sh).data });
+    onProgress?.((i + 1) / n);
   }
-  return out;
+  const boxes = detectText(samples, d);
+  // AI에게 보여 줄 장면: 원본 자막이 바뀌는 시점마다 + 고르게
+  const subs = boxes.filter((b) => b.kind === "subtitle");
+  const times = new Set<number>();
+  for (const b of subs) times.add(+((b.start + Math.min(b.end, b.start + 1.2)) / 2).toFixed(2));
+  const even = Math.min(10, Math.max(6, Math.round(d / 2)));
+  for (let i = 0; i < even; i++) times.add(+(((i + 0.5) * d) / even).toFixed(2));
+  const list = [...times].sort((a, b) => a - b).slice(0, 16);
+  const frames: Frame[] = [];
+  for (const t of list) {
+    await seek(v, t);
+    frames.push({ t, small: grab(v, 480, 0.72, subs.filter((b) => t >= b.start && t <= b.end)) });
+  }
+  return { boxes, frames };
 }
 
-/** 앱 글꼴(Pretendard)의 실제 이름 — next/font 가 바꿔 둔 이름을 읽는다 */
+/** 앱 글꼴(Pretendard)의 실제 이름 */
 function fontFamily(): string {
-  const f = getComputedStyle(document.body).fontFamily;
-  return f || "sans-serif";
+  return getComputedStyle(document.body).fontFamily || "sans-serif";
 }
 
-function strokeText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, size: number, fill = "#fff", stroke = 10) {
-  ctx.font = `800 ${size}px ${fontFamily()}`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.lineJoin = "round";
-  ctx.lineWidth = stroke;
-  ctx.strokeStyle = "rgba(0,0,0,0.92)";
-  ctx.strokeText(text, x, y);
-  ctx.fillStyle = fill;
-  ctx.fillText(text, x, y);
-}
-
-/** 긴 자막은 두 줄로 (어절 단위) */
+/** 긴 자막은 줄바꿈 (어절 단위) */
 function wrap(ctx: CanvasRenderingContext2D, text: string, maxW: number): string[] {
-  const words = text.split(/\s+/);
+  const words = text.split(/\s+/).filter(Boolean);
   const lines: string[] = [];
   let cur = "";
   for (const w of words) {
@@ -103,73 +140,138 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, maxW: number): string
   return lines.slice(0, 3);
 }
 
-/** t 초일 때 화면 위에 얹을 자막만 그린다 (투명 배경) */
-export function drawOverlay(ctx: CanvasRenderingContext2D, o: Overlay, t: number, duration: number, subY = H * 0.64) {
-  ctx.clearRect(0, 0, W, H);
-  // 상단 제목 (내내)
-  o.hook.forEach((line, i) => strokeText(ctx, line, W / 2, 250 + i * 86, 66, i === 1 ? "#FFE14D" : "#fff", 12));
-  // [광고] 표시 (대가성 표기)
-  if (o.ad) {
-    ctx.font = `700 30px ${fontFamily()}`;
-    ctx.textAlign = "right";
-    ctx.textBaseline = "middle";
-    ctx.fillStyle = "rgba(255,255,255,0.85)";
-    ctx.fillText("[광고]", W - 48, 120);
+/** 영상을 1080×1920 에 꽉 채울 때의 위치 */
+type Rect = { x: number; y: number; w: number; h: number };
+function coverRect(vw: number, vh: number): Rect {
+  const sc = Math.max(W / vw, H / vh);
+  const w = vw * sc;
+  const h = vh * sc;
+  return { x: (W - w) / 2, y: (H - h) / 2, w, h };
+}
+const toCanvas = (r: Rect, b: Box): Rect => ({ x: r.x + b.x * r.w, y: r.y + b.y * r.h, w: b.w * r.w, h: b.h * r.h });
+
+type Style = { bg: string; fg: string; accent?: string; size: number };
+const SUB_STYLE: Style = { bg: "#ffffff", fg: "#111111", size: 54 };
+const HOOK_STYLE: Style = { bg: "#111111", fg: "#ffffff", accent: "#FFE14D", size: 62 };
+const CTA_STYLE: Style = { bg: "#D6FF3A", fg: "#111111", size: 56 };
+
+/**
+ * 배경 있는 글 상자 — cover(원본 글자 자리)가 있으면 그걸 다 덮을 만큼 크게, 화면 가운데 기준 좌우 대칭으로
+ */
+function textBlock(ctx: CanvasRenderingContext2D, lines: string[], st: Style, centerY: number, cover?: Rect) {
+  if (!lines.length) return;
+  ctx.font = `800 ${st.size}px ${fontFamily()}`;
+  const lineH = st.size * 1.28;
+  const padX = 34;
+  const padY = 20;
+  const tw = Math.max(...lines.map((l) => ctx.measureText(l).width));
+  let half = tw / 2 + padX;
+  let top = centerY - (lines.length * lineH) / 2 - padY;
+  let bottom = centerY + (lines.length * lineH) / 2 + padY;
+  if (cover) {
+    half = Math.max(half, Math.abs(cover.x - W / 2) + 18, Math.abs(cover.x + cover.w - W / 2) + 18);
+    top = Math.min(top, cover.y - 10);
+    bottom = Math.max(bottom, cover.y + cover.h + 10);
   }
-  const ctaOn = duration > 0 && t >= duration - CTA_SECONDS;
-  if (ctaOn) {
-    const size = 60;
-    ctx.font = `800 ${size}px ${fontFamily()}`;
-    const tw = ctx.measureText(o.cta).width;
-    const y = subY;
-    ctx.fillStyle = "#D6FF3A";
-    const pad = 30;
-    ctx.beginPath();
-    ctx.roundRect(W / 2 - tw / 2 - pad, y - size * 0.9, tw + pad * 2, size * 1.8, 22);
-    ctx.fill();
-    ctx.fillStyle = "#111";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(o.cta, W / 2, y + 2);
-    return;
-  }
-  const s = o.subtitles.find((x) => t >= x.start && t < x.end);
-  if (s) {
-    ctx.font = `800 56px ${fontFamily()}`;
-    const lines = wrap(ctx, s.text, W - 160);
-    lines.forEach((l, i) => strokeText(ctx, l, W / 2, subY + (i - (lines.length - 1) / 2) * 72, 56, "#fff", 10));
-  }
+  half = Math.min(half, W / 2 - 8);
+  ctx.fillStyle = st.bg;
+  ctx.beginPath();
+  ctx.roundRect(W / 2 - half, top, half * 2, bottom - top, 22);
+  ctx.fill();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const mid = (top + bottom) / 2;
+  lines.forEach((l, i) => {
+    ctx.fillStyle = i === 1 && st.accent ? st.accent : st.fg;
+    ctx.fillText(l, W / 2, mid + (i - (lines.length - 1) / 2) * lineH + 2);
+  });
 }
 
-/** 영상을 1080×1920 에 꽉 채울 때의 위치 */
-function coverRect(v: HTMLVideoElement) {
-  const sc = Math.max(W / v.videoWidth, H / v.videoHeight);
-  const w = v.videoWidth * sc;
-  const h = v.videoHeight * sc;
-  return { x: (W - w) / 2, y: (H - h) / 2, w, h };
+/** 원본 '제목' 자리 = 영상 대부분 동안 위쪽에 떠 있는 글자 줄 → 새 상단 제목을 거기에 */
+function titleBox(boxes: Box[], duration: number): Box | undefined {
+  return boxes
+    .filter((b) => b.kind === "subtitle" && b.y + b.h / 2 < 0.42 && b.end - b.start >= duration * 0.6)
+    .sort((a, b) => a.y - b.y)[0];
+}
+
+/**
+ * t 초일 때 화면 위에 얹을 것만 그린다 (투명 배경)
+ *  - 상단 제목: 원본 제목 자리(있으면)에, 없으면 위쪽에
+ *  - 장면 자막: 그 시간에 보이는 원본 자막 자리 위에 덮어서, 없으면 화면 아래쪽 가운데
+ *  - 원본 자막 자리인데 새 자막이 없는 순간 → 바로 앞(없으면 뒤) 자막을 계속 보여 줘서 원본이 안 비치게
+ *  - 마지막 몇 초: 댓글 안내
+ */
+export function drawOverlay(ctx: CanvasRenderingContext2D, o: Overlay, t: number, duration: number, vw: number, vh: number) {
+  ctx.clearRect(0, 0, W, H);
+  const r = coverRect(vw, vh);
+  const title = titleBox(o.boxes, duration);
+  const slots = o.boxes.filter((b) => b.kind === "subtitle" && b !== title && t >= b.start && t < b.end).map((b) => toCanvas(r, b));
+
+  // 상단 제목
+  if (o.hook.some(Boolean)) {
+    const tr = title ? toCanvas(r, title) : undefined;
+    ctx.font = `800 ${HOOK_STYLE.size}px ${fontFamily()}`;
+    textBlock(ctx, o.hook.filter(Boolean), HOOK_STYLE, tr ? tr.y + tr.h / 2 : 250, tr);
+  } else if (title && t >= title.start && t < title.end) {
+    textBlock(ctx, [" "], SUB_STYLE, 0, toCanvas(r, title));
+  }
+
+  // [광고]
+  if (o.ad) {
+    ctx.font = `700 32px ${fontFamily()}`;
+    const w = ctx.measureText("[광고]").width + 28;
+    ctx.fillStyle = "rgba(0,0,0,0.55)";
+    ctx.beginPath();
+    ctx.roundRect(W - 40 - w, 92, w, 52, 12);
+    ctx.fill();
+    ctx.fillStyle = "#fff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("[광고]", W - 40 - w / 2, 119);
+  }
+
+  const ctaOn = duration > 0 && t >= duration - CTA_SECONDS;
+  let text: string | null = null;
+  if (!ctaOn) {
+    const s = o.subtitles.find((x) => t >= x.start && t < x.end);
+    text = s?.text ?? null;
+    if (!text && slots.length) {
+      const prev = [...o.subtitles].filter((x) => x.start <= t).sort((a, b) => b.start - a.start)[0];
+      const next = o.subtitles.filter((x) => x.start > t).sort((a, b) => a.start - b.start)[0];
+      text = (prev ?? next)?.text ?? " ";
+    }
+  }
+  const st = ctaOn ? CTA_STYLE : SUB_STYLE;
+  const msg = ctaOn ? o.cta : text;
+  if (!msg) return;
+  ctx.font = `800 ${st.size}px ${fontFamily()}`;
+  const lines = wrap(ctx, msg, W - 180);
+  if (slots.length) {
+    // 첫 자리에 새 글, 나머지 자리는 같은 배경으로 덮기만
+    slots.forEach((sl, i) => textBlock(ctx, i === 0 ? lines : [" "], st, sl.y + sl.h / 2, sl));
+  } else {
+    textBlock(ctx, lines, st, H * 0.7);
+  }
 }
 
 let work: HTMLCanvasElement | null = null;
 let tiny: HTMLCanvasElement | null = null;
 
-/**
- * 원본 글자 지우기 — 글자 영역 안쪽 픽셀은 아예 안 쓰고,
- * 바로 위·아래 배경 띠를 늘려 채운 뒤 세로로 부드럽게 이어 준다 (글자 흔적이 안 남음).
- */
-function eraseBoxes(ctx: CanvasRenderingContext2D, v: HTMLVideoElement, boxes: Box[]) {
-  if (!boxes.length) return;
-  const r = coverRect(v);
+/** 작은 고정 표시(워터마크·아이디·원본 [광고]) 지우기 — 바로 위·아래 배경 띠를 늘려 채우고 부드럽게 */
+function eraseMarks(ctx: CanvasRenderingContext2D, r: Rect, boxes: Box[], t: number) {
   work ??= document.createElement("canvas");
   tiny ??= document.createElement("canvas");
   const wctx = work.getContext("2d")!;
   const tctx = tiny.getContext("2d")!;
   for (const b of boxes) {
-    const x = Math.max(0, Math.round(r.x + b.x * r.w));
-    const y = Math.max(0, Math.round(r.y + b.y * r.h));
-    const w = Math.min(W - x, Math.round(b.w * r.w));
-    const h = Math.min(H - y, Math.round(b.h * r.h));
+    if (b.kind === "subtitle" || t < b.start || t >= b.end) continue;
+    const c = toCanvas(r, b);
+    const x = Math.max(0, Math.round(c.x));
+    const y = Math.max(0, Math.round(c.y));
+    const w = Math.min(W - x, Math.round(c.w));
+    const h = Math.min(H - y, Math.round(c.h));
     if (w < 4 || h < 4) continue;
-    const strip = Math.max(4, Math.round(Math.min(40, h * 0.15)));
+    const strip = Math.max(4, Math.round(Math.min(30, h * 0.2)));
     const hasTop = y - strip >= 0;
     const hasBottom = y + h + strip <= H;
     work.width = w;
@@ -177,48 +279,34 @@ function eraseBoxes(ctx: CanvasRenderingContext2D, v: HTMLVideoElement, boxes: B
     if (hasTop && hasBottom) {
       wctx.drawImage(ctx.canvas, x, y - strip, w, strip, 0, 0, w, Math.ceil(h / 2));
       wctx.drawImage(ctx.canvas, x, y + h, w, strip, 0, Math.floor(h / 2), w, Math.ceil(h / 2));
-    } else if (hasTop) {
-      wctx.drawImage(ctx.canvas, x, y - strip, w, strip, 0, 0, w, h);
-    } else if (hasBottom) {
-      wctx.drawImage(ctx.canvas, x, y + h, w, strip, 0, 0, w, h);
-    } else {
-      wctx.drawImage(ctx.canvas, x, y, w, h, 0, 0, w, h);
-    }
-    // 아주 작게 줄였다 키우기 → 가로는 배경 색 흐름 유지, 세로는 위→아래 자연스럽게
-    const tw = Math.max(2, Math.round(w / 24));
-    const th = hasTop && hasBottom ? 3 : 2;
+    } else if (hasTop) wctx.drawImage(ctx.canvas, x, y - strip, w, strip, 0, 0, w, h);
+    else if (hasBottom) wctx.drawImage(ctx.canvas, x, y + h, w, strip, 0, 0, w, h);
+    else continue;
+    const tw = Math.max(2, Math.round(w / 20));
+    const th = 3;
     tiny.width = tw;
     tiny.height = th;
     tctx.imageSmoothingEnabled = true;
-    tctx.imageSmoothingQuality = "high";
     tctx.drawImage(work, 0, 0, w, h, 0, 0, tw, th);
     ctx.save();
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.beginPath();
-    ctx.roundRect(x, y, w, h, Math.min(18, h / 4));
+    ctx.roundRect(x, y, w, h, Math.min(14, h / 3));
     ctx.clip();
     ctx.drawImage(tiny, 0, 0, tw, th, x, y, w, h);
     ctx.restore();
   }
 }
 
-/** 새 장면 자막 높이 — 원본 자막이 있던 자리(화면 아래쪽 절반)에 얹어 그 자리를 덮는다 */
-export function subtitleY(v: HTMLVideoElement | null, boxes: Box[]): number {
-  const sub = boxes.filter((b) => b.kind === "subtitle" && b.y + b.h / 2 > 0.45).sort((a, b) => b.w * b.h - a.w * a.h)[0];
-  if (!sub || !v?.videoWidth) return H * 0.64;
-  const r = coverRect(v);
-  return Math.min(H * 0.84, Math.max(H * 0.5, r.y + (sub.y + sub.h / 2) * r.h));
-}
-
-/** 한 장면 완성본 그리기: 원본 → 글자 가리기 → 새 자막 */
+/** 한 장면 완성본 그리기: 원본 → 작은 표시 지우기 → 새 자막(원본 자막 자리 덮기) */
 export function drawComposite(ctx: CanvasRenderingContext2D, layer: HTMLCanvasElement, v: HTMLVideoElement, o: Overlay) {
-  const r = coverRect(v);
+  const r = coverRect(v.videoWidth, v.videoHeight);
   ctx.fillStyle = "#000";
   ctx.fillRect(0, 0, W, H);
   ctx.drawImage(v, r.x, r.y, r.w, r.h);
-  eraseBoxes(ctx, v, o.boxes);
-  drawOverlay(layer.getContext("2d")!, o, v.currentTime, v.duration || 0, subtitleY(v, o.boxes));
+  eraseMarks(ctx, r, o.boxes, v.currentTime);
+  drawOverlay(layer.getContext("2d")!, o, v.currentTime, v.duration || 0, v.videoWidth, v.videoHeight);
   ctx.drawImage(layer, 0, 0);
 }
 

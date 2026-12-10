@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   H,
   W,
-  captureFrames,
+  analyzeVideo,
   drawComposite,
   loadVideo,
   makeLayer,
@@ -15,15 +15,15 @@ import {
   type Sub,
 } from "@/lib/shortform/client";
 
-type Plan = { boxes: Box[]; hook: string[]; subtitles: Sub[]; caption: string; cta: string };
+type Plan = { boxes: Box[]; hook: string[]; subtitles: Sub[]; caption: string; cta: string; duration: number };
 type StepKey = "fetch" | "read";
 type StepState = "wait" | "run" | "done" | "fail";
 
 const STEPS: { k: StepKey; label: string }[] = [
-  { k: "fetch", label: "원본 영상 가져오기" },
-  { k: "read", label: "원본 글자 찾고 · 자막 새로 각색하기" },
+  { k: "fetch", label: "원본 영상 가져와서 글자 자리 찾기" },
+  { k: "read", label: "자막·캡션 새로 각색하기" },
 ];
-const KIND: Record<string, string> = { subtitle: "자막", title: "제목", watermark: "워터마크", sticker: "스티커" };
+const KIND: Record<string, string> = { subtitle: "원본 자막 자리 (새 자막으로 덮기)", mark: "워터마크·표시 (지우기)", manual: "직접 지정 (지우기)" };
 
 /** 숏폼 영상 — 릴스 링크 + 댓글 키워드 → 원본 글자·워터마크 가리고 한국어 자막 새로 얹은 영상 */
 export default function ShortformApp() {
@@ -63,12 +63,15 @@ export default function ShortformApp() {
         s = URL.createObjectURL(file);
       } else {
         const r = await postJson<{ proxyUrl: string; caption: string }>("/api/shortform/source", { url });
-        s = r.proxyUrl;
+        // 통째로 받아 두기 — 그래야 원하는 시점으로 넘겨 가며 장면을 볼 수 있고, 미리보기·저장 때 다시 안 받음
+        const res = await fetch(r.proxyUrl);
+        if (!res.ok) throw new Error("원본 영상을 받지 못했어요. 잠시 뒤 다시 눌러 주세요.");
+        s = URL.createObjectURL(await res.blob());
         caption = r.caption;
       }
       const v = await loadVideo(s);
       if (v.duration > 90) throw new Error("90초가 넘는 영상은 못 만들어요. 짧은 릴스로 시도해 주세요.");
-      const frames = await captureFrames(v, Math.min(12, Math.max(6, Math.round(v.duration / 1.5))));
+      const { boxes, frames } = await analyzeVideo(v);
       set("fetch", "done");
 
       at = "read";
@@ -78,8 +81,9 @@ export default function ShortformApp() {
         caption,
         keyword: keyword.trim(),
         duration: v.duration,
+        slots: boxes.filter((b) => b.kind === "subtitle").map((b) => ({ start: b.start, end: b.end, y: b.y + b.h / 2 })),
       });
-      setPlan(p);
+      setPlan({ ...p, boxes, duration: v.duration });
       setSrc(s);
       set("read", "done");
     } catch (e) {
@@ -180,16 +184,16 @@ export default function ShortformApp() {
       {plan && src && overlay && (
         <div className="card">
           <h2>미리보기</h2>
-          <p className="sf-help">흐리게 가린 곳이 원본 글자 자리예요. 덜 가려졌으면 영상 위를 <b>드래그</b>해서 가릴 곳을 추가하세요.</p>
-          <Preview src={src} overlay={overlay} onAddBox={(b) => setPlan({ ...plan, boxes: [...plan.boxes, b] })} />
+          <p className="sf-help">원본 자막 자리에는 새 자막을 배경 상자로 덮어 얹었어요. 덜 지워진 글자가 보이면 영상 위를 <b>드래그</b>해서 지울 곳을 추가하세요.</p>
+          <Preview src={src} overlay={overlay} onAddBox={(b) => setPlan({ ...plan, boxes: [...plan.boxes, { ...b, start: 0, end: plan.duration + 1 }] })} />
           <div className="sf-boxes">
             {plan.boxes.map((b, i) => (
               <span key={i} className="sf-chip">
-                가림 {i + 1}{b.kind ? ` · ${KIND[b.kind] ?? b.kind}` : ""}
+                {i + 1}. {KIND[b.kind ?? ""] ?? "가림"}{b.kind === "subtitle" ? ` ${b.start.toFixed(1)}~${b.end.toFixed(1)}초` : ""}
                 <button aria-label="빼기" onClick={() => setPlan({ ...plan, boxes: plan.boxes.filter((_, j) => j !== i) })}>×</button>
               </span>
             ))}
-            {!plan.boxes.length && <span className="sf-help">가린 곳 없음</span>}
+            {!plan.boxes.length && <span className="sf-help">원본 글자를 못 찾았어요 — 영상 위를 드래그해서 지울 곳을 지정하세요</span>}
           </div>
           {error && <div className="sf-error">{error}</div>}
           <div className="sf-actions">
@@ -271,7 +275,7 @@ function SubEditor({ plan, onChange }: { plan: Plan; onChange: (p: Plan) => void
 }
 
 /** 미리보기 — 원본 영상 위에 가림·새 자막을 실시간으로 그린다. 드래그하면 가릴 곳 추가 */
-function Preview({ src, overlay, onAddBox }: { src: string; overlay: Overlay; onAddBox: (b: Box) => void }) {
+function Preview({ src, overlay, onAddBox }: { src: string; overlay: Overlay; onAddBox: (b: Omit<Box, "start" | "end">) => void }) {
   const vref = useRef<HTMLVideoElement>(null);
   const cref = useRef<HTMLCanvasElement>(null);
   const oref = useRef(overlay);
@@ -363,7 +367,7 @@ function Preview({ src, overlay, onAddBox }: { src: string; overlay: Overlay; on
             if (!d) return;
             if (Math.abs(d.x2 - d.x) < 0.03 && Math.abs(d.y2 - d.y) < 0.015) return toggle(); // 그냥 누르면 재생/멈춤
             const a = toVideo(Math.min(d.x, d.x2), Math.min(d.y, d.y2));
-            onAddBox({ x: a.x, y: a.y, w: Math.abs(d.x2 - d.x) * a.sx, h: Math.abs(d.y2 - d.y) * a.sy, kind: "직접" });
+            onAddBox({ x: a.x, y: a.y, w: Math.abs(d.x2 - d.x) * a.sx, h: Math.abs(d.y2 - d.y) * a.sy, kind: "manual" });
           }}
         />
       </div>
