@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { signedOut } from "@/lib/cloud-sync";
 import { supabaseBrowser } from "@/lib/supabase/client";
-import HfKeySection from "@/components/shortform/HfKeySection";
 
 type KeyState = {
   loggedIn: boolean;
@@ -210,8 +209,6 @@ export default function MyPage() {
         </details>
       </section>
       )}
-
-      {st.member === "active" && <HfKeySection />}
 
       <div style={{ textAlign: "center" }}>
         <Link className="link-btn" href="/">← 사진 콘텐츠 만들기로</Link>

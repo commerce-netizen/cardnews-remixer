@@ -32,8 +32,16 @@
 .sf-sub { display: grid; grid-template-columns: 74px 74px 1fr auto; gap: 6px; margin-bottom: 6px; align-items: center; }
 .sf-sub input { min-height: 44px; font-size: 0.98rem; padding: 8px 10px; }
 .sf-cta { padding: 12px 14px; border-radius: 12px; background: #D6FF3A; color: #111; font-weight: 800; }
-.sf-preview { position: relative; width: min(100%, 360px); aspect-ratio: 9 / 16; margin: 16px auto; border-radius: 14px; overflow: hidden; background: #000; }
+.sf-preview { position: relative; width: min(100%, 360px); aspect-ratio: 9 / 16; margin: 8px auto 10px; border-radius: 14px; overflow: hidden; background: #000; }
 .sf-preview video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.sf-preview canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.sf-preview canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+.sf-preview video { visibility: hidden; }
+.sf-preview-wrap { margin: 8px 0 12px; }
+.sf-controls { display: flex; gap: 10px; align-items: center; width: min(100%, 360px); margin: 0 auto; }
+.sf-controls input[type=range] { flex: 1; }
+.sf-time { font-size: 0.85rem; color: var(--muted); white-space: nowrap; }
+.sf-boxes { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; justify-content: center; }
+.sf-chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 6px 6px 12px; border-radius: 999px; border: 1.5px solid var(--line-strong); font-size: 0.9rem; }
+.sf-chip button { border: 0; background: var(--line); color: var(--text); width: 24px; height: 24px; border-radius: 50%; cursor: pointer; font-size: 1rem; line-height: 1; }
 .sf-actions { display: grid; gap: 10px; margin: 12px 0 18px; }
 .sf-caption-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
