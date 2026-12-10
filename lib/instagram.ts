@@ -408,7 +408,7 @@ export async function extractReel(input: string): Promise<ReelResult> {
       console.warn(`[reel] ${name} 실패`, e);
     }
   }
-  throw new ExtractError("이 릴스는 영상을 가져올 수 없어요(퍼가기를 막아 둔 게시물). 아래 '영상 파일 직접 올리기'로 올려 주세요.");
+  throw new ExtractError("인스타그램이 이 릴스는 영상 파일을 외부에 내주지 않아요(음악이 들어간 릴스 등에서 흔해요). 아래 '영상 파일 직접 올리기'로 올려 주세요.");
 }
 
 /** 인스타 CDN 영상 받기 (SSRF 방지: 인스타 CDN 만) */

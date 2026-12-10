@@ -39,6 +39,7 @@ export default function ShortformApp() {
   const [ad, setAd] = useState(true);
   const [exporting, setExporting] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
+  const [fileOpen, setFileOpen] = useState(false);
 
   useEffect(() => {
     fetch("/api/shortform/visible")
@@ -89,6 +90,7 @@ export default function ShortformApp() {
     } catch (e) {
       set(at, "fail");
       setError((e as Error).message);
+      if (/직접 올리기/.test((e as Error).message)) setFileOpen(true);
     } finally {
       setRunning(false);
     }
@@ -154,7 +156,7 @@ export default function ShortformApp() {
             />
           </label>
         </div>
-        <details className="sf-file">
+        <details className="sf-file" open={fileOpen || undefined}>
           <summary>링크가 안 되면 · 영상 파일 직접 올리기</summary>
           <input type="file" accept="video/mp4,video/quicktime" onChange={(e) => setFile(e.target.files?.[0] ?? null)} disabled={running} />
           {file && <button className="btn btn-secondary btn-sm" onClick={() => setFile(null)}>파일 빼기</button>}
