@@ -14,7 +14,7 @@ export class NeedKeyError extends UserFacingError {}
  * - 꺼져 있으면: 예전처럼 서버 환경변수 키
  * - 데모 모드면: 빈 문자열 (AI를 부르지 않음)
  */
-export async function requestApiKey(): Promise<string> {
+export async function requestApiKey(opts: { operatorFallback?: boolean } = {}): Promise<string> {
   if (isMockMode()) return "";
   if (!AUTH_ENABLED) {
     if (!hasApiKey()) throw new UserFacingError("AI 키가 설정되지 않았어요. 관리자에게 OPENAI_API_KEY 설정을 요청해 주세요.");
@@ -26,7 +26,8 @@ export async function requestApiKey(): Promise<string> {
   const { data } = await supabaseAdmin().from("user_secrets").select("openai_key_enc").eq("user_id", user.id).maybeSingle();
   if (!data?.openai_key_enc) {
     // 관리자는 따로 넣지 않아도 서버에 넣어 둔 운영자 키(OPENAI_API_KEY)를 쓴다
-    if (isAdmin(user) && hasApiKey()) return process.env.OPENAI_API_KEY!;
+    // operatorFallback: 숏폼 테스터처럼 운영자가 허락한 경우도 마찬가지
+    if ((isAdmin(user) || opts.operatorFallback) && hasApiKey()) return process.env.OPENAI_API_KEY!;
     throw new NeedKeyError("마이페이지에서 내 OpenAI API 키를 먼저 넣어 주세요.");
   }
   try {
