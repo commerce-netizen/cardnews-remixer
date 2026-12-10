@@ -344,3 +344,82 @@ export async function fetchCdnImage(url: string): Promise<{ data: ArrayBuffer; t
   if (!type.startsWith("image/")) throw new ExtractError("이미지가 아니에요.");
   return { data: await res.arrayBuffer(), type };
 }
+
+/* ───────────── 숏폼 영상(릴스) — 영상 파일 주소 찾기 ───────────── */
+
+export type ReelResult = { videoUrl: string; caption: string; duration: number | null };
+
+type VideoMedia = Media & { is_video?: boolean; video_url?: string; video_duration?: number };
+
+function reelFromHtml(html: string): ReelResult | null {
+  const ctx = readJsonStringAfter(html, '"contextJSON":');
+  if (!ctx) return null;
+  try {
+    const gql = JSON.parse(ctx)?.gql_data;
+    const m: VideoMedia | undefined = gql?.shortcode_media ?? gql?.xdt_shortcode_media;
+    if (!m?.video_url) return null;
+    return { videoUrl: m.video_url, caption: fromMedia(m).caption, duration: m.video_duration ?? null };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 릴스 영상 주소 — 임베드 페이지 → GraphQL → 렌더링 프록시 순서로 찾는다.
+ * 퍼가기를 막아 둔 릴스는 영상 주소가 비어 있어 못 가져온다 → 화면에서 영상 파일을 직접 올리게 안내.
+ */
+export async function extractReel(input: string): Promise<ReelResult> {
+  const code = parseShortcode(input);
+  const tries: [string, () => Promise<ReelResult | null>][] = [
+    ["embed", async () => {
+      const r = await rawGet(`https://www.instagram.com/p/${code}/embed/captioned/`, EMBED_HEADERS);
+      return r.status === 200 ? reelFromHtml(r.body) : null;
+    }],
+    ["graphql", async () => {
+      const body = new URLSearchParams({
+        variables: JSON.stringify({ shortcode: code, fetch_tagged_user_count: null, hoisted_comment_id: null, hoisted_reply_id: null }),
+        doc_id: process.env.IG_DOC_ID || DEFAULT_DOC_ID,
+      });
+      const res = await get("https://www.instagram.com/graphql/query", {
+        method: "POST",
+        body,
+        headers: { "Content-Type": "application/x-www-form-urlencoded", "X-IG-App-ID": IG_APP_ID, "X-FB-LSD": "AVqbxe3J_YA", "X-ASBD-ID": "129477", "Sec-Fetch-Site": "same-origin" },
+      });
+      if (!res.ok) return null;
+      const j = await res.json().catch(() => null);
+      const m: VideoMedia | undefined = j?.data?.xdt_shortcode_media ?? j?.data?.shortcode_media;
+      return m?.video_url ? { videoUrl: m.video_url, caption: fromMedia(m).caption, duration: m.video_duration ?? null } : null;
+    }],
+    ["jina", async () => {
+      const key = process.env.JINA_API_KEY;
+      const res = await fetch(`https://r.jina.ai/https://www.instagram.com/p/${code}/embed/captioned/`, {
+        headers: { "x-respond-with": "html", "x-no-cache": "true", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+        signal: AbortSignal.timeout(50_000),
+        cache: "no-store",
+      });
+      return res.ok ? reelFromHtml(await res.text()) : null;
+    }],
+  ];
+  for (const [name, fn] of tries) {
+    try {
+      const r = await fn();
+      if (r) return r;
+    } catch (e) {
+      console.warn(`[reel] ${name} 실패`, e);
+    }
+  }
+  throw new ExtractError("이 릴스는 영상을 가져올 수 없어요(퍼가기를 막아 둔 게시물). 아래 '영상 파일 직접 올리기'로 올려 주세요.");
+}
+
+/** 인스타 CDN 영상 받기 (SSRF 방지: 인스타 CDN 만) */
+export async function fetchCdnVideo(url: string): Promise<Response> {
+  if (!isInstagramCdn(url)) throw new ExtractError("허용되지 않은 영상 주소예요.");
+  // 영상은 크고 스트리밍이라 일반 요청(15초)보다 넉넉하게
+  const res = await fetch(url, {
+    headers: { ...BROWSER_HEADERS, Referer: "https://www.instagram.com/" },
+    signal: AbortSignal.timeout(55_000),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new ExtractError("영상을 내려받지 못했어요. 잠시 뒤 다시 눌러 주세요.");
+  return res;
+}

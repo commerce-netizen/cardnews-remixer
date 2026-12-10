@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import ShortformModeSection from "@/components/shortform/ShortformModeSection";
 
 type Member = {
   id: string;
@@ -134,6 +135,8 @@ export default function AdminPanel() {
         </div>
         <button className="btn btn-secondary" onClick={() => saveCode({ regenerate: true })}>🎲 새 코드 자동으로 만들기</button>
       </section>
+
+      <ShortformModeSection />
 
       <section className="card stack">
         <h2 style={{ margin: 0 }}>가입한 분들</h2>

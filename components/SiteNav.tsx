@@ -11,6 +11,8 @@ const TABS = [
 ];
 // 자동 DM 탭 — 관리자 화면에서 켠 경우에만 보인다 (/api/autodm/visible)
 const AUTODM_TAB = { href: "/autodm", label: "자동 DM" };
+// 숏폼 영상 탭 — 관리자 화면에서 공개 단계를 정한다 (기본: 관리자만) (/api/shortform/visible)
+const SHORTFORM_TAB = { href: "/shortform", label: "숏폼 영상" };
 
 /** 화면이 이 값을 켜 두면(만들던 콘텐츠가 있을 때) 다른 탭으로 갈 때 한 번 묻는다 */
 export const DIRTY_ATTR = "data-unsaved";
@@ -22,12 +24,17 @@ export const DIRTY_ATTR = "data-unsaved";
 export default function SiteNav() {
   const path = usePathname();
   const [showAutodm, setShowAutodm] = useState(false);
+  const [showShortform, setShowShortform] = useState(false);
 
   useEffect(() => {
     let alive = true;
     fetch("/api/autodm/visible")
       .then((r) => (r.ok ? r.json() : { show: false }))
       .then((d: { show?: boolean }) => alive && setShowAutodm(!!d.show))
+      .catch(() => {});
+    fetch("/api/shortform/visible")
+      .then((r) => (r.ok ? r.json() : { show: false }))
+      .then((d: { show?: boolean }) => alive && setShowShortform(!!d.show))
       .catch(() => {});
     return () => {
       alive = false;
@@ -59,7 +66,11 @@ export default function SiteNav() {
 
   return (
     <nav className="tabs site-tabs" aria-label="메뉴">
-      {[...TABS, ...(showAutodm || path.startsWith("/autodm") ? [AUTODM_TAB] : [])].map((t) => {
+      {[
+        ...TABS,
+        ...(showAutodm || path.startsWith("/autodm") ? [AUTODM_TAB] : []),
+        ...(showShortform ? [SHORTFORM_TAB] : []),
+      ].map((t) => {
         const on = t.href === "/" ? path === "/" : path.startsWith(t.href);
         return (
           <Link
