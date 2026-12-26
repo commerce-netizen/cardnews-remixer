@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { cleanConfig } from "@/lib/autodm/config";
+import { armNext, cleanConfig } from "@/lib/autodm/config";
 import { autodmUser } from "@/lib/autodm/guard";
 import { accountById, createAutomation, publicAutomation } from "@/lib/autodm/store";
 
@@ -16,6 +16,6 @@ export async function POST(req: Request) {
   const enabled = body?.enabled !== false;
   if (enabled && problems.length) return NextResponse.json({ error: problems[0] }, { status: 400 });
   const name = (body?.name ?? "").trim().slice(0, 60) || "새 자동 DM";
-  const row = await createAutomation(user.id, a.id, name, enabled, config);
+  const row = await createAutomation(user.id, a.id, name, enabled, armNext(config, enabled));
   return NextResponse.json({ automation: publicAutomation(row) });
 }

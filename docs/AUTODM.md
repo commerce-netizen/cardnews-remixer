@@ -31,3 +31,9 @@
 ## 로컬 시험
 
 `AUTODM_MOCK=1 NEXT_PUBLIC_ENABLE_AUTODM=1 npx next dev` → 가짜 계정·게시물, 실제 발송 없음(서버 로그에 `[autodm:mock]`).
+
+
+## 다음 올릴 게시물 · 아무 댓글 (2026-12-27)
+- **어떤 게시물**: `next`(다음 올릴 게시물, 새로 만들 때 기본) / `specific` / `all`.
+  `next`로 켜면 서버가 `armedAt`(켠 시각)을 남기고, 댓글 알림이 올 때 그 계정의 최근 게시물 중 `armedAt` 뒤에 올라온 **가장 이른** 게시물에 붙인다 → `specific` + `mediaIds=[그 게시물]` + `boundAt`. 끄면 대기 해제, 다시 켜면 그때부터 다시 기다림.
+- **어떤 댓글**: `matchMode` = `any`(아무 댓글이나, 기본) / `keywords`. 예전 저장분(matchMode 없음)은 키워드가 있으면 `keywords`, 없으면 `any`로 읽는다.

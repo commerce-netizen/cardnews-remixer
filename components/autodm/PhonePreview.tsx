@@ -16,7 +16,7 @@ export default function PhonePreview({ c, username }: { c: AutomationConfig; use
         <div className="adm-comment">
           <span className="adm-ava sm">팬</span>
           <div>
-            <b>follower_1</b> {c.keywords[0] || "댓글"}
+            <b>follower_1</b> {c.matchMode === "keywords" && c.keywords[0] ? c.keywords[0] : "좋아요 😍"}
             {c.reply && (
               <div className="adm-comment-reply">
                 <span className="adm-ava sm me">{initial}</span>
