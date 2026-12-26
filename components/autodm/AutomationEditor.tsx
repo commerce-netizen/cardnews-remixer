@@ -78,7 +78,7 @@ export default function AutomationEditor({ accounts, initial, onDone }: Props) {
             <span className="eyebrow">1</span>
             <h2>어떤 게시물 댓글에 보낼까요?</h2>
             <div className="seg seg-big" role="radiogroup">
-              {([["specific", "고른 게시물만"], ["all", "모든 게시물"]] as const).map(([v, label]) => (
+              {([["next", "다음 올릴 게시물"], ["specific", "고른 게시물만"], ["all", "모든 게시물"]] as const).map(([v, label]) => (
                 <button key={v} type="button" role="radio" aria-checked={c.postScope === v} className={c.postScope === v ? "on" : ""} onClick={() => set({ postScope: v })}>
                   {label}
                 </button>
@@ -86,15 +86,36 @@ export default function AutomationEditor({ accounts, initial, onDone }: Props) {
             </div>
             {c.postScope === "specific" && account && <MediaPicker accountId={account.id} value={c.mediaIds} onChange={(v) => set({ mediaIds: v })} />}
             {c.postScope === "all" && <p className="small muted" style={{ margin: 0 }}>앞으로 올릴 게시물·릴스까지 전부 적용돼요.</p>}
+            {c.postScope === "next" && (
+              <p className="small muted" style={{ margin: 0 }}>
+                게시물 올리기 전에 미리 켜 두세요. 켠 뒤 처음 올리는 게시물·릴스에 자동으로 붙고, 그다음부터는 그 게시물 댓글에만 보내요.
+              </p>
+            )}
+            {c.postScope === "specific" && initial.config.boundAt && (
+              <p className="small muted" style={{ margin: "8px 0 0" }}>'다음 올릴 게시물'로 켜 두었던 자동 DM이 새로 올린 게시물에 붙었어요.</p>
+            )}
           </section>
 
           <section className="card stack">
             <div>
               <span className="eyebrow">2</span>
               <h2 style={{ marginBottom: 8 }}>어떤 댓글에 보낼까요?</h2>
-              <label className="field-label" htmlFor="adm-kw">키워드 (여러 개는 쉼표로 — 비워 두면 모든 댓글에 보내요)</label>
-              <input id="adm-kw" type="text" value={keywords} placeholder="예: 나도, 정보, 링크" onChange={(e) => setKeywords(e.target.value)} />
-              <p className="small muted" style={{ margin: "6px 0 0" }}>댓글에 키워드가 들어 있기만 하면 돼요. 띄어쓰기·영문 대소문자는 상관없어요.</p>
+              <div className="seg seg-big" role="radiogroup" aria-label="어떤 댓글에 보낼지">
+                {([["any", "아무 댓글이나"], ["keywords", "키워드 댓글만"]] as const).map(([v, label]) => (
+                  <button key={v} type="button" role="radio" aria-checked={c.matchMode === v} className={c.matchMode === v ? "on" : ""} onClick={() => set({ matchMode: v })}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {c.matchMode === "any" ? (
+                <p className="small muted" style={{ margin: "6px 0 0" }}>어떤 댓글이 달려도 전부 DM을 보내요. 이모지 하나만 달아도 보내요.</p>
+              ) : (
+                <>
+                  <label className="field-label" htmlFor="adm-kw" style={{ marginTop: 12 }}>키워드 (여러 개는 쉼표로)</label>
+                  <input id="adm-kw" type="text" value={keywords} placeholder="예: 나도, 정보, 링크" onChange={(e) => setKeywords(e.target.value)} />
+                  <p className="small muted" style={{ margin: "6px 0 0" }}>댓글에 키워드가 들어 있기만 하면 돼요. 띄어쓰기·영문 대소문자는 상관없어요.</p>
+                </>
+              )}
             </div>
             <div>
               <label className="field-label" htmlFor="adm-reply">댓글에 다는 공개 답글 (선택 — 비우면 안 달아요)</label>

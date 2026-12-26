@@ -19,8 +19,14 @@ const when = (iso: string) => {
 
 function summary(a: Automation): string {
   const c = a.config;
-  const where = c.postScope === "all" ? "모든 게시물" : `게시물 ${c.mediaIds.length}개`;
-  const what = c.keywords.length ? `'${c.keywords.slice(0, 3).join("', '")}'${c.keywords.length > 3 ? ` 외 ${c.keywords.length - 3}개` : ""} 댓글` : "모든 댓글";
+  const where =
+    c.postScope === "all"
+      ? "모든 게시물"
+      : c.postScope === "next"
+        ? a.enabled ? "다음 올릴 게시물 (기다리는 중)" : "다음 올릴 게시물"
+        : c.boundAt ? "새로 올린 게시물" : `게시물 ${c.mediaIds.length}개`;
+  const any = c.matchMode === "any" || !c.keywords.length;
+  const what = any ? "아무 댓글" : `'${c.keywords.slice(0, 3).join("', '")}'${c.keywords.length > 3 ? ` 외 ${c.keywords.length - 3}개` : ""} 댓글`;
   return `${where} · ${what}`;
 }
 
@@ -68,11 +74,20 @@ export default function AutoDmApp() {
     return (
       <AutomationEditor
         accounts={accounts}
-        initial={a ? { id: a.id, accountId: a.accountId, name: a.name, enabled: a.enabled, config: { ...defaultConfig(), ...a.config } } : { accountId: accounts[0].id, name: "", enabled: true, config: defaultConfig() }}
+        initial={a ? { id: a.id, accountId: a.accountId, name: a.name, enabled: a.enabled, config: { ...defaultConfig(), ...a.config, matchMode: a.config.matchMode ?? (a.config.keywords.length ? "keywords" : "any") } } : { accountId: accounts[0].id, name: "", enabled: true, config: defaultConfig() }}
         onDone={(saved) => {
           setEditing(null);
           setError(null);
-          if (saved) setToast(saved.enabled ? `'${saved.name}' 자동 DM이 켜졌어요. 이제 댓글이 달리면 자동으로 보내요.` : `'${saved.name}'을 꺼 둔 채로 저장했어요.`);
+          if (saved) {
+            const waiting = (saved as { config?: { postScope?: string } }).config?.postScope === "next";
+            setToast(
+              !saved.enabled
+                ? `'${saved.name}'을 꺼 둔 채로 저장했어요.`
+                : waiting
+                  ? `'${saved.name}' 자동 DM이 켜졌어요. 이제 다음 게시물을 올리면 자동으로 붙어서 DM을 보내요.`
+                  : `'${saved.name}' 자동 DM이 켜졌어요. 이제 댓글이 달리면 자동으로 보내요.`,
+            );
+          }
           void load();
           window.scrollTo({ top: 0 });
         }}

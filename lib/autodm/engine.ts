@@ -1,5 +1,5 @@
-import { IgError, replyToComment, sendMessage, type OutMessage } from "./instagram";
-import { accountByIg, accountToken, activeAutomations, firstTime, recordResult } from "./store";
+import { IgError, listMedia, replyToComment, sendMessage, type OutMessage } from "./instagram";
+import { accountByIg, accountToken, activeAutomations, firstTime, recordResult, updateAutomation, type AccountRow, type AutomationRow } from "./store";
 import type { Automation, AutomationConfig } from "./types";
 
 /**
@@ -9,9 +9,9 @@ import type { Automation, AutomationConfig } from "./types";
 
 const norm = (s: string) => s.normalize("NFC").toLowerCase().replace(/[\s​]+/g, "");
 
-/** 키워드가 비었으면 아무 댓글이나, 아니면 키워드 중 하나라도 들어 있으면 */
-export function matches(c: Pick<AutomationConfig, "keywords">, text: string): boolean {
-  if (!c.keywords.length) return true;
+/** '아무 댓글이나'면 전부, 아니면 키워드 중 하나라도 들어 있으면 (예전 저장분: 키워드가 비었으면 전부) */
+export function matches(c: Pick<AutomationConfig, "keywords"> & { matchMode?: AutomationConfig["matchMode"] }, text: string): boolean {
+  if (c.matchMode === "any" || !c.keywords.length) return true;
   const t = norm(text);
   return c.keywords.some((k) => norm(k) && t.includes(norm(k)));
 }
@@ -26,7 +26,7 @@ export function dmMessage(c: AutomationConfig): OutMessage {
   };
 }
 
-/** 고른 게시물 자동 DM이 먼저, 없으면 '모든 게시물' 자동 DM */
+/** 고른 게시물 자동 DM이 먼저, 없으면 '모든 게시물' 자동 DM ('다음 게시물'은 게시물에 붙은 뒤 '고른 게시물'이 된다) */
 export function pickAutomation(list: Automation[], mediaId: string, text: string): Automation | null {
   const specific = list.filter((a) => a.config.postScope === "specific" && a.config.mediaIds.includes(mediaId));
   const all = list.filter((a) => a.config.postScope === "all");
@@ -41,6 +41,38 @@ function errText(e: unknown): string {
     return e.message;
   }
   return (e as Error).message;
+}
+
+/** 인스타 시각("2026-12-27T03:00:00+0000")을 숫자로 */
+export const igTime = (t?: string | null) => (t ? Date.parse(t.replace(/([+-]\d{2})(\d{2})$/, "$1:$2")) : NaN);
+
+/**
+ * '다음 게시물' 대기 중인 자동 DM을 실제 게시물에 붙인다.
+ * 켠 뒤(armedAt) 처음 올라온 게시물 = 가장 이른 새 게시물. 붙으면 '고른 게시물'로 바뀌어 그 게시물에만 계속 보낸다.
+ * 댓글이 달린 게시물이 그 '첫 새 게시물'이 아니면(예: 옛날 게시물) 그대로 기다린다.
+ */
+export async function bindNextPosts(account: AccountRow, list: AutomationRow[], token: string, mediaId: string): Promise<AutomationRow[]> {
+  const waiting = list.filter((a) => a.config.postScope === "next" && a.config.armedAt);
+  if (!waiting.length) return list;
+  if (list.some((a) => a.config.postScope === "specific" && a.config.mediaIds.includes(mediaId))) return list;
+  let items;
+  try {
+    items = (await listMedia(token, account.igUserId)).items;
+  } catch (e) {
+    console.error("[autodm] 게시물 확인 실패", errText(e));
+    return list;
+  }
+  const out = [...list];
+  for (const w of waiting) {
+    const since = igTime(w.config.armedAt);
+    const fresh = items.filter((m) => igTime(m.timestamp) >= since).sort((a, b) => igTime(a.timestamp) - igTime(b.timestamp));
+    const first = fresh[0];
+    if (!first) continue;
+    const config: AutomationConfig = { ...w.config, postScope: "specific", mediaIds: [first.id], armedAt: null, boundAt: new Date().toISOString() };
+    await updateAutomation(w.id, { config });
+    out[out.indexOf(w)] = { ...w, config };
+  }
+  return out;
 }
 
 type CommentValue = { id: string; text?: string; from?: { id: string; username?: string }; media?: { id: string } };
@@ -60,11 +92,14 @@ async function onComment(igAccountId: string, v: CommentValue) {
   if (v.from.id === igAccountId) return; // 내가 단 댓글(자동 답글 포함)은 무시
   const account = await accountByIg(igAccountId);
   if (!account) return;
-  const a = pickAutomation(await activeAutomations(account.id), v.media.id, v.text ?? "");
+  let list = await activeAutomations(account.id);
+  if (!list.length) return;
+  const token = await accountToken(account);
+  list = await bindNextPosts(account, list, token, v.media.id);
+  const a = pickAutomation(list, v.media.id, v.text ?? "");
   if (!a) return;
   if (!(await firstTime(`c:${v.id}`))) return; // 인스타가 같은 알림을 두 번 보낼 때가 있다
 
-  const token = await accountToken(account);
   if (a.config.reply) {
     await replyToComment(token, v.id, a.config.reply).catch((e) => console.error("[autodm] 답글 실패", errText(e)));
   }

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { cleanConfig } from "@/lib/autodm/config";
+import { armNext, cleanConfig } from "@/lib/autodm/config";
 import { autodmUser } from "@/lib/autodm/guard";
 import { accountById, automationById, deleteAutomation, publicAutomation, updateAutomation } from "@/lib/autodm/store";
 
@@ -33,6 +33,9 @@ export async function PUT(req: Request, ctx: { params: Promise<{ id: string }> }
     const { problems } = cleanConfig(config);
     if (problems.length) return NextResponse.json({ error: problems[0] }, { status: 400 });
   }
+  // '다음 게시물' 대기 시각: 켜질 때 기록, 꺼지면 지움 (이미 대기 중이면 유지)
+  const armed = armNext(config, patch.enabled ?? cur.enabled, cur.config);
+  if (armed.armedAt !== (cur.config.armedAt ?? null) || patch.config) patch.config = armed;
   await updateAutomation(id, patch);
   const fresh = await automationById(id);
   return NextResponse.json({ automation: fresh ? publicAutomation(fresh) : null });
